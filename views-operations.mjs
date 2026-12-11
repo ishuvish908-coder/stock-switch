@@ -1057,7 +1057,7 @@ export function settingsView(ctx) {
       ),
     ),
     panel(
-      "Google Gemini API Integration (gemini-2.5-flash)",
+      "Google Gemini API Integration (gemini-3.5-flash-lite)",
       "Optional: connect your Gemini API key for live LLM insights in Demand Forecast (ML) and Nexora AI.",
       el(
         "div",
@@ -1065,7 +1065,7 @@ export function settingsView(ctx) {
         (() => {
           const keyIn = el("input", "input-control");
           keyIn.type = "password";
-          keyIn.placeholder = getStoredGeminiKey() ? "Gemini key saved (paste to update)" : "Paste GEMINI_API_KEY (AIza...)";
+          keyIn.placeholder = getStoredGeminiKey() ? "Gemini key saved (paste to update)" : "Paste GEMINI_API_KEY (AQ... or AIza...)";
           keyIn.style.minWidth = "260px";
           const saveKeyBtn = btn("Connect Gemini API", "primary btn-sm", async () => {
             const val = keyIn.value.trim();
@@ -1077,7 +1077,7 @@ export function settingsView(ctx) {
                   body: JSON.stringify({ api_key: val }),
                 });
                 keyIn.value = "";
-                showToast(r.configured ? "Gemini API (gemini-2.5-flash) connected!" : "Cleared Gemini API key (using fallback).", "success");
+                showToast(r.configured ? "Gemini API (gemini-3.5-flash-lite) connected!" : "Cleared Gemini API key (using fallback).", "success");
                 return;
               } catch (err) {
                 showToast(err.message, "error");
@@ -1085,7 +1085,7 @@ export function settingsView(ctx) {
               }
             }
             keyIn.value = "";
-            showToast(val ? "Gemini API (gemini-2.5-flash) saved for direct browser calls!" : "Cleared Gemini API key (using fallback).", "success");
+            showToast(val ? "Gemini API (gemini-3.5-flash-lite) saved for direct browser calls!" : "Cleared Gemini API key (using fallback).", "success");
           });
           return el("div", "controls-row", keyIn, saveKeyBtn);
         })(),

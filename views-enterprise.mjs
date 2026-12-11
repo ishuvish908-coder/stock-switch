@@ -350,7 +350,7 @@ export function forecastingView(ctx) {
   const geminiKeyIn = el("input", {
     class: "control-input",
     type: "password",
-    placeholder: getStoredGeminiKey() ? "Gemini API Key saved (paste new key to update)" : "Paste GEMINI_API_KEY (AIza...) for live AI insights",
+    placeholder: getStoredGeminiKey() ? "Gemini API Key saved (paste new key to update)" : "Paste GEMINI_API_KEY (AQ... or AIza...) for live AI insights",
   });
   geminiKeyIn.style.minWidth = "280px";
   const geminiStatusBadge = badge(
@@ -372,10 +372,10 @@ export function forecastingView(ctx) {
       }
     }
     geminiKeyIn.value = "";
-    geminiKeyIn.placeholder = val ? "Gemini API Key saved (paste new key to update)" : "Paste GEMINI_API_KEY (AIza...) for live AI insights";
+    geminiKeyIn.placeholder = val ? "Gemini API Key saved (paste new key to update)" : "Paste GEMINI_API_KEY (AQ... or AIza...) for live AI insights";
     geminiStatusBadge.textContent = val ? "Gemini Key Saved" : "Gemini Key Not Set";
     geminiStatusBadge.className = `badge badge-${val ? "covered" : "info"}`;
-    showToast(val ? "Gemini API (gemini-2.5-flash) connected! Re-running ML forecast..." : "Cleared Gemini API key.", val ? "success" : "info");
+    showToast(val ? "Gemini API (gemini-3.5-flash-lite) connected! Re-running ML forecast..." : "Cleared Gemini API key.", val ? "success" : "info");
     runForecast();
   }
 
@@ -405,7 +405,7 @@ export function forecastingView(ctx) {
   );
   container.append(
     panel("Forecast Configuration", null, controls),
-    panel("Gemini AI Live Insight Key (gemini-2.5-flash)", null, geminiControls),
+    panel("Gemini AI Live Insight Key (gemini-3.5-flash-lite)", null, geminiControls),
     outHost,
   );
   runForecast();

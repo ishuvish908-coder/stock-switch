@@ -145,13 +145,13 @@ class GeminiKeyRequest(BaseModel):
 @router.get("/settings/gemini-status")
 def gemini_status(user: User = Depends(get_current_user)):
     key = get_active_gemini_key()
-    return {"configured": bool(key), "model": "gemini-2.5-flash"}
+    return {"configured": bool(key), "model": "gemini-3.5-flash-lite"}
 
 
 @router.post("/settings/gemini-key")
 def save_gemini_key(body: GeminiKeyRequest, user: User = Depends(get_current_user)):
     set_runtime_gemini_key(body.api_key)
-    return {"configured": bool(get_active_gemini_key()), "model": "gemini-2.5-flash"}
+    return {"configured": bool(get_active_gemini_key()), "model": "gemini-3.5-flash-lite"}
 
 
 @router.get("/suppliers/risk")

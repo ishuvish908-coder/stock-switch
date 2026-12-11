@@ -101,13 +101,29 @@ export function setStoredGeminiKey(apiKey) {
 export async function callGeminiDirect(prompt, fallbackText) {
   const apiKey = getStoredGeminiKey();
   if (!apiKey) {
+    // Try Vercel serverless /api/gemini endpoint (uses server-side GEMINI_API_KEY env var)
+    try {
+      const srv = await fetch("/api/gemini", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt }),
+      });
+      if (srv.ok) {
+        const srvJson = await srv.json();
+        if (srvJson?.live_gemini && srvJson?.text) {
+          return srvJson;
+        }
+      }
+    } catch {
+      // ignore if /api/gemini is not available (e.g. local static http.server)
+    }
     return {
       provider: "Deterministic Fallback (Add Gemini API Key above for Live LLM)",
       live_gemini: false,
       text: fallbackText,
     };
   }
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`;
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -117,7 +133,6 @@ export async function callGeminiDirect(prompt, fallbackText) {
         generationConfig: {
           temperature: 0.25,
           maxOutputTokens: 600,
-          thinkingConfig: { thinkingBudget: 0 },
         },
       }),
     });
@@ -141,7 +156,7 @@ export async function callGeminiDirect(prompt, fallbackText) {
     const text = parts.map(p => p.text || "").join("").trim();
     if (text) {
       return {
-        provider: "Google Gemini API (gemini-2.5-flash · Direct)",
+        provider: "Google Gemini API (gemini-3.5-flash-lite · Direct)",
         live_gemini: true,
         text,
       };

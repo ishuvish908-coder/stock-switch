@@ -287,4 +287,4 @@ def test_ml_forecast_api_and_gemini_insight():
 
         st = client.get("/api/settings/gemini-status", headers=hdr)
         assert st.status_code == 200
-        assert st.json()["model"] == "gemini-2.5-flash"
+        assert st.json()["model"] == "gemini-3.5-flash-lite"

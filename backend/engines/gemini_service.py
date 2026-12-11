@@ -18,7 +18,7 @@ def get_active_gemini_key() -> str:
 
 def generate_gemini_insight(prompt: str, fallback_text: str) -> dict:
     """
-    Call Google Gemini API (gemini-2.5-flash) using the active API key if configured.
+    Call Google Gemini API (gemini-3.5-flash-lite) using the active API key if configured.
     Falls back cleanly to deterministic grounded text when offline or unconfigured.
     """
     api_key = get_active_gemini_key()
@@ -29,13 +29,12 @@ def generate_gemini_insight(prompt: str, fallback_text: str) -> dict:
             "text": fallback_text,
         }
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.25,
             "maxOutputTokens": 600,
-            "thinkingConfig": {"thinkingBudget": 0},
         },
     }
     try:
@@ -49,7 +48,7 @@ def generate_gemini_insight(prompt: str, fallback_text: str) -> dict:
                     text = "".join(p.get("text", "") for p in parts).strip()
                     if text:
                         return {
-                            "provider": "Google Gemini API (gemini-2.5-flash)",
+                            "provider": "Google Gemini API (gemini-3.5-flash-lite)",
                             "live_gemini": True,
                             "text": text,
                         }

@@ -88,7 +88,12 @@ export async function switchDemoAccount(email, password = "SupplyGuard@2027", bu
 const GEMINI_KEY_STORAGE = "supplyguard_v3_gemini_key";
 
 export function getStoredGeminiKey() {
-  return (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
+  const key = (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
+  if (key.startsWith("kf_live_")) {
+    localStorage.removeItem(GEMINI_KEY_STORAGE);
+    return "";
+  }
+  return key;
 }
 
 export function setStoredGeminiKey(apiKey) {
@@ -98,25 +103,30 @@ export function setStoredGeminiKey(apiKey) {
   return clean;
 }
 
+async function callServerGeminiProxy(prompt) {
+  try {
+    const srv = await fetch("/api/gemini", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt }),
+    });
+    if (srv.ok) {
+      const srvJson = await srv.json();
+      if (srvJson?.live_gemini && srvJson?.text) {
+        return srvJson;
+      }
+    }
+  } catch {
+    // ignore if /api/gemini is not available (e.g. local static http.server)
+  }
+  return null;
+}
+
 export async function callGeminiDirect(prompt, fallbackText) {
   const apiKey = getStoredGeminiKey();
   if (!apiKey) {
-    // Try Vercel serverless /api/gemini endpoint (uses server-side GEMINI_API_KEY env var)
-    try {
-      const srv = await fetch("/api/gemini", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
-      });
-      if (srv.ok) {
-        const srvJson = await srv.json();
-        if (srvJson?.live_gemini && srvJson?.text) {
-          return srvJson;
-        }
-      }
-    } catch {
-      // ignore if /api/gemini is not available (e.g. local static http.server)
-    }
+    const proxied = await callServerGeminiProxy(prompt);
+    if (proxied) return proxied;
     return {
       provider: "Deterministic Fallback (Add Gemini API Key above for Live LLM)",
       live_gemini: false,
@@ -137,6 +147,8 @@ export async function callGeminiDirect(prompt, fallbackText) {
       }),
     });
     if (!res.ok) {
+      const proxied = await callServerGeminiProxy(prompt);
+      if (proxied) return proxied;
       let errMsg = `Gemini HTTP ${res.status}`;
       try {
         const errJson = await res.json();

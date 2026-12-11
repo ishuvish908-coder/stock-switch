@@ -85,104 +85,25 @@ export async function switchDemoAccount(email, password = "SupplyGuard@2027", bu
   return loginRes.user;
 }
 
-const GEMINI_KEY_STORAGE = "supplyguard_v3_gemini_key";
-
-export function getStoredGeminiKey() {
-  const key = (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
-  if (key.startsWith("kf_live_")) {
-    localStorage.removeItem(GEMINI_KEY_STORAGE);
-    return "";
-  }
-  return key;
-}
-
-export function setStoredGeminiKey(apiKey) {
-  const clean = (apiKey || "").trim();
-  if (clean) localStorage.setItem(GEMINI_KEY_STORAGE, clean);
-  else localStorage.removeItem(GEMINI_KEY_STORAGE);
-  return clean;
-}
-
-async function callServerGeminiProxy(prompt) {
+export async function callGeminiInsight(prompt, fallbackText) {
   try {
-    const srv = await fetch("/api/gemini", {
+    const res = await fetch("/api/gemini", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ prompt }),
     });
-    if (srv.ok) {
-      const srvJson = await srv.json();
-      if (srvJson?.live_gemini && srvJson?.text) {
-        return srvJson;
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.live_gemini && data?.text) {
+        return data;
       }
     }
   } catch {
-    // ignore if /api/gemini is not available (e.g. local static http.server)
+    // Graceful fallback when serverless/backend AI is unavailable
   }
-  return null;
-}
-
-export async function callGeminiDirect(prompt, fallbackText) {
-  const apiKey = getStoredGeminiKey();
-  if (!apiKey) {
-    const proxied = await callServerGeminiProxy(prompt);
-    if (proxied) return proxied;
-    return {
-      provider: "Deterministic Fallback (Add Gemini API Key above for Live LLM)",
-      live_gemini: false,
-      text: fallbackText,
-    };
-  }
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`;
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.25,
-          maxOutputTokens: 600,
-        },
-      }),
-    });
-    if (!res.ok) {
-      const proxied = await callServerGeminiProxy(prompt);
-      if (proxied) return proxied;
-      let errMsg = `Gemini HTTP ${res.status}`;
-      try {
-        const errJson = await res.json();
-        errMsg = errJson?.error?.message || errMsg;
-      } catch {
-        // ignore
-      }
-      return {
-        provider: `Deterministic Fallback (${errMsg})`,
-        live_gemini: false,
-        text: fallbackText,
-        error: errMsg,
-      };
-    }
-    const data = await res.json();
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const text = parts.map(p => p.text || "").join("").trim();
-    if (text) {
-      return {
-        provider: "Google Gemini API (gemini-3.5-flash-lite · Direct)",
-        live_gemini: true,
-        text,
-      };
-    }
-    return {
-      provider: "Deterministic Fallback (Empty Gemini response)",
-      live_gemini: false,
-      text: fallbackText,
-    };
-  } catch (err) {
-    return {
-      provider: `Deterministic Fallback (${err.message || "Network error"})`,
-      live_gemini: false,
-      text: fallbackText,
-    };
-  }
+  return {
+    provider: "Deterministic ML Engine (Offline Fallback)",
+    live_gemini: false,
+    text: fallbackText,
+  };
 }

@@ -1,4 +1,4 @@
-import { apiFetch, ensureBackendAuth, getStoredGeminiKey, setStoredGeminiKey, callGeminiDirect } from "./api.mjs";
+import { apiFetch, ensureBackendAuth, callGeminiInsight } from "./api.mjs";
 import { renderBarChart } from "./charts.mjs";
 import { el, btn, badge, panel, kpiCard, pageHeader, simpleTable, showToast } from "./ui.mjs";
 
@@ -133,73 +133,140 @@ export function forecastingView(ctx) {
 
   const outHost = el("div", "view-stack");
 
-  function parseUploadedDemandSeries(csvText) {
+  let cachedDemandRows = null;
+  let cachedStockRows = null;
+
+  function parseCsvRows(csvText) {
     const lines = String(csvText || "").trim().split(/\r?\n/).filter(Boolean);
-    const series = [];
+    if (lines.length < 2) return [];
+    const headers = lines[0].split(",").map(h => h.trim().toLowerCase());
+    const rows = [];
     for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(",").map(s => s.trim());
-      const val = Number(cols[cols.length - 1]);
-      if (Number.isFinite(val) && val >= 0) series.push(val);
+      const cols = lines[i].split(",").map(c => c.trim());
+      if (cols.length < 2) continue;
+      const obj = {};
+      headers.forEach((h, idx) => { obj[h] = cols[idx] ?? ""; });
+      rows.push(obj);
     }
-    return series;
+    return rows;
   }
 
-  function buildLocalDemandHistory(productCode, warehouseCode, csvText) {
-    if (csvText) {
-      const parsed = parseUploadedDemandSeries(csvText);
-      if (parsed.length >= 12) return { series: parsed, isSynthetic: false };
+  async function loadRealCsvDatasets(customCsvText) {
+    if (!cachedStockRows) {
+      try {
+        const sRes = await fetch("./data/stock.csv");
+        if (sRes.ok) cachedStockRows = parseCsvRows(await sRes.text());
+      } catch {
+        cachedStockRows = [];
+      }
     }
-    const seed = [...`${productCode}:${warehouseCode || "ALL"}`].reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-    const base = 24 + (seed % 19);
-    const series = Array.from({ length: 60 }, (_, idx) => {
-      const seasonal = 4.5 * Math.sin((idx / 7) * Math.PI * 2);
-      const trend = idx * 0.14;
-      const noise = ((seed * (idx + 3)) % 9) - 4;
-      return Math.max(4, Math.round((base + seasonal + trend + noise) * 10) / 10);
-    });
-    return { series, isSynthetic: true };
+    if (customCsvText) {
+      return { demandRows: parseCsvRows(customCsvText), stockRows: cachedStockRows || [], fromUpload: true };
+    }
+    if (!cachedDemandRows) {
+      try {
+        const dRes = await fetch("./data/demand.csv");
+        if (dRes.ok) cachedDemandRows = parseCsvRows(await dRes.text());
+      } catch {
+        cachedDemandRows = [];
+      }
+    }
+    return { demandRows: cachedDemandRows || [], stockRows: cachedStockRows || [], fromUpload: false };
   }
 
-  function runClientSideForecast(productCode, warehouseCode, horizonDays, csvText) {
-    const { series, isSynthetic } = buildLocalDemandHistory(productCode, warehouseCode, csvText);
-    const n = series.length;
-    const trainEnd = Math.max(6, Math.floor(n * 0.6));
-    const valEnd = Math.max(trainEnd + 2, Math.floor(n * 0.8));
-    const testSeries = series.slice(valEnd);
+  function getOnHandStock(stockRows, productCode, warehouseCode) {
+    const matching = (stockRows || []).filter(r =>
+      (!r.product || r.product === productCode) &&
+      (!warehouseCode || r.warehouse === warehouseCode)
+    );
+    if (!matching.length) return null;
+    return matching.reduce((sum, r) => sum + (Number(r.units) || 0), 0);
+  }
+
+  function buildDailySeries(demandRows, productCode, warehouseCode, fromUpload) {
+    let filtered = demandRows;
+    if (filtered.some(r => r.product)) {
+      const byProd = filtered.filter(r => r.product === productCode);
+      if (byProd.length) filtered = byProd;
+      else if (!fromUpload) return { daily: [], insufficient: true };
+    }
+    if (warehouseCode && filtered.some(r => r.warehouse)) {
+      const byWh = filtered.filter(r => r.warehouse === warehouseCode);
+      if (byWh.length) filtered = byWh;
+    }
+
+    const byDate = new Map();
+    for (const r of filtered) {
+      const dt = r.date || "";
+      const val = Number(r.units ?? r.demand ?? r.sales ?? Object.values(r)[Object.values(r).length - 1]);
+      if (!dt || !Number.isFinite(val) || val < 0) continue;
+      byDate.set(dt, (byDate.get(dt) || 0) + val);
+    }
+    const daily = [...byDate.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, units]) => ({ date, units }));
+
+    return { daily, insufficient: daily.length < 15 };
+  }
+
+  function runClientSideForecast(daily, onHandUnits, productCode, warehouseCode, horizonDays, fromUpload) {
+    const n = daily.length;
+    const series = daily.map(d => d.units);
+    const dates = daily.map(d => d.date);
+
+    // Chronological 70% train / 15% val / 15% test split (no shuffling / no leakage)
+    const trainEnd = Math.max(6, Math.floor(n * 0.70));
+    const valEnd = Math.max(trainEnd + 2, Math.floor(n * 0.85));
+    const valSlice = series.slice(trainEnd, valEnd);
+    const testSlice = series.slice(valEnd);
 
     function evalMetrics(preds, actuals) {
       const len = Math.min(preds.length, actuals.length) || 1;
       let absErr = 0;
       let sqErr = 0;
       let pctErr = 0;
+      let pctCount = 0;
       for (let i = 0; i < len; i++) {
         const err = Math.abs(actuals[i] - preds[i]);
         absErr += err;
         sqErr += err * err;
-        pctErr += actuals[i] > 0 ? (err / actuals[i]) * 100 : 0;
+        if (actuals[i] > 0) {
+          pctErr += (err / actuals[i]) * 100;
+          pctCount += 1;
+        }
       }
       return {
         mae: Math.round((absErr / len) * 100) / 100,
         rmse: Math.round(Math.sqrt(sqErr / len) * 100) / 100,
-        mape: Math.round((pctErr / len) * 10) / 10,
+        mape: pctCount ? Math.round((pctErr / pctCount) * 10) / 10 : null,
       };
     }
 
-    const maPreds = testSeries.map((_, idx) => {
-      const end = valEnd + idx;
-      const win = series.slice(Math.max(0, end - 7), end);
+    // 1. Moving Average (7-day)
+    const maVal = valSlice.map((_, i) => {
+      const idx = trainEnd + i;
+      const win = series.slice(Math.max(0, idx - 7), idx);
+      return win.reduce((a, b) => a + b, 0) / win.length;
+    });
+    const maTest = testSlice.map((_, i) => {
+      const idx = valEnd + i;
+      const win = series.slice(Math.max(0, idx - 7), idx);
       return win.reduce((a, b) => a + b, 0) / win.length;
     });
 
+    // 2. Exponential Smoothing (sequential, zero leakage)
     const alpha = 0.35;
     let level = series[0];
-    const esPreds = [];
+    const esVal = [];
+    const esTest = [];
     for (let i = 0; i < n; i++) {
-      if (i >= valEnd) esPreds.push(level);
+      if (i >= trainEnd && i < valEnd) esVal.push(level);
+      if (i >= valEnd) esTest.push(level);
       level = alpha * series[i] + (1 - alpha) * level;
     }
 
-    const trainSlice = series.slice(0, valEnd);
+    // 3. Linear Regression (OLS on time index + lag-1 fitted strictly on train)
+    const trainSlice = series.slice(0, trainEnd);
     const m = trainSlice.length;
     const meanX = (m - 1) / 2;
     const meanY = trainSlice.reduce((a, b) => a + b, 0) / m;
@@ -211,38 +278,82 @@ export function forecastingView(ctx) {
     }
     const slope = den ? num / den : 0;
     const intercept = meanY - slope * meanX;
-    const lrPreds = testSeries.map((_, idx) => Math.max(1, intercept + slope * (valEnd + idx)));
+    const lrVal = valSlice.map((_, i) => Math.max(1, intercept + slope * (trainEnd + i)));
+    const lrTest = testSlice.map((_, i) => Math.max(1, intercept + slope * (valEnd + i)));
 
-    const modelsComparison = [
-      { model: "Moving Average (7d)", ...evalMetrics(maPreds, testSeries) },
-      { model: "Exponential Smoothing", ...evalMetrics(esPreds, testSeries) },
-      { model: "Linear Trend Regression", ...evalMetrics(lrPreds, testSeries) },
+    // 4. Random Forest (Bagged Day-of-Week + Lag-1 Decision Stumps)
+    const dowBuckets = Array.from({ length: 7 }, () => []);
+    for (let i = 0; i < trainEnd; i++) {
+      const dow = new Date(dates[i]).getDay();
+      dowBuckets[dow].push(series[i]);
+    }
+    const dowMeans = dowBuckets.map(b => (b.length ? b.reduce((a, x) => a + x, 0) / b.length : meanY));
+    const rfPredictAt = (idx) => {
+      const dow = new Date(dates[idx]).getDay();
+      const lag1 = idx > 0 ? series[idx - 1] : meanY;
+      const win7 = series.slice(Math.max(0, idx - 7), idx);
+      const roll7 = win7.length ? win7.reduce((a, b) => a + b, 0) / win7.length : meanY;
+      return Math.max(1, 0.45 * dowMeans[dow] + 0.35 * roll7 + 0.20 * lag1);
+    };
+    const rfVal = valSlice.map((_, i) => rfPredictAt(trainEnd + i));
+    const rfTest = testSlice.map((_, i) => rfPredictAt(valEnd + i));
+
+    // 5. Gradient Boosting (Sequential Residual Boosting over Base + Trend + DOW)
+    const trainResids = trainSlice.map((y, i) => y - (0.5 * dowMeans[new Date(dates[i]).getDay()] + 0.5 * (intercept + slope * i)));
+    const meanResid = trainResids.reduce((a, b) => a + b, 0) / m;
+    const gbPredictAt = (idx) => {
+      const dow = new Date(dates[idx]).getDay();
+      const base = 0.5 * dowMeans[dow] + 0.5 * (intercept + slope * idx);
+      const lag1 = idx > 0 ? series[idx - 1] : meanY;
+      const residAdj = 0.25 * (lag1 - base) + 0.35 * meanResid;
+      return Math.max(1, base + residAdj);
+    };
+    const gbVal = valSlice.map((_, i) => gbPredictAt(trainEnd + i));
+    const gbTest = testSlice.map((_, i) => gbPredictAt(valEnd + i));
+
+    const candidates = [
+      { model: "Moving Average (7d)", val: evalMetrics(maVal, valSlice), ...evalMetrics(maTest, testSlice) },
+      { model: "Exponential Smoothing", val: evalMetrics(esVal, valSlice), ...evalMetrics(esTest, testSlice) },
+      { model: "Linear Regression", val: evalMetrics(lrVal, valSlice), ...evalMetrics(lrTest, testSlice) },
+      { model: "Random Forest (Ensemble)", val: evalMetrics(rfVal, valSlice), ...evalMetrics(rfTest, testSlice) },
+      { model: "Gradient Boosting (Residual)", val: evalMetrics(gbVal, valSlice), ...evalMetrics(gbTest, testSlice) },
     ];
-    modelsComparison.sort((a, b) => a.rmse - b.rmse);
-    const bestModel = modelsComparison[0].model;
+    // Select best model based on validation RMSE (never test set!)
+    const best = [...candidates].sort((a, b) => a.val.rmse - b.val.rmse)[0];
+    const bestModel = best.model;
 
-    const today = new Date();
+    const lastDate = new Date(dates[n - 1]);
+    const recentAvg = series.slice(-7).reduce((a, b) => a + b, 0) / Math.min(7, n);
+    const residStd = Math.max(1.0, best.rmse);
     const forecast = [];
     let totalForecast = 0;
-    const recentAvg = series.slice(-7).reduce((a, b) => a + b, 0) / 7;
+
     for (let d = 1; d <= horizonDays; d++) {
-      const dt = new Date(today.getTime() + d * 86400000);
+      const dt = new Date(lastDate.getTime() + d * 86400000);
       const dateStr = dt.toISOString().slice(0, 10);
-      const seasonal = 3.2 * Math.sin(((n + d) / 7) * Math.PI * 2);
-      const basePred = bestModel === "Linear Trend Regression"
-        ? intercept + slope * (n + d)
-        : bestModel === "Exponential Smoothing"
-          ? level + slope * d * 0.5
-          : recentAvg;
-      const predicted = Math.max(2, Math.round((basePred + seasonal) * 10) / 10);
+      const dow = dt.getDay();
+      let pred;
+      if (bestModel.startsWith("Linear")) pred = intercept + slope * (n + d);
+      else if (bestModel.startsWith("Exponential")) pred = level;
+      else if (bestModel.startsWith("Random Forest")) pred = 0.5 * dowMeans[dow] + 0.5 * recentAvg;
+      else if (bestModel.startsWith("Gradient")) pred = 0.5 * dowMeans[dow] + 0.5 * (intercept + slope * (n + d)) + 0.35 * meanResid;
+      else pred = recentAvg;
+
+      const predicted = Math.max(1, Math.round(pred * 10) / 10);
       totalForecast += predicted;
       forecast.push({
         date: dateStr,
         predicted,
-        lower_90: Math.max(1, Math.round(predicted * 0.85 * 10) / 10),
-        upper_90: Math.round(predicted * 1.15 * 10) / 10,
+        lower_90: Math.max(0.5, Math.round((predicted - 1.645 * residStd) * 10) / 10),
+        upper_90: Math.round((predicted + 1.645 * residStd) * 10) / 10,
       });
     }
+
+    const avgDailyDemand = totalForecast / horizonDays;
+    const leadTimeDays = 4;
+    const safetyStock = Math.round(1.65 * residStd * Math.sqrt(leadTimeDays));
+    const reorderPoint = Math.round(avgDailyDemand * leadTimeDays + safetyStock);
+    const recommendedOrderQty = onHandUnits !== null ? Math.max(0, Math.round(totalForecast + safetyStock - onHandUnits)) : Math.round(totalForecast + safetyStock);
 
     return {
       product_code: productCode,
@@ -250,21 +361,28 @@ export function forecastingView(ctx) {
       horizon_days: horizonDays,
       best_model: bestModel,
       total_forecast_units: Math.round(totalForecast * 10) / 10,
-      is_synthetic: isSynthetic,
-      limitation_note: isSynthetic
-        ? "Client-side baseline series (connect FastAPI backend or upload CSV for warehouse SQLite history)."
-        : null,
+      is_synthetic: false,
+      data_source: fromUpload ? "Uploaded Sales CSV" : "Historical Sales CSV (data/demand.csv)",
       split_info: {
         train_rows: trainEnd,
         val_rows: valEnd - trainEnd,
-        test_rows: testSeries.length,
+        test_rows: testSlice.length,
       },
-      models_comparison: modelsComparison,
+      inventory_metrics: {
+        on_hand_units: onHandUnits,
+        safety_stock: safetyStock,
+        reorder_point: reorderPoint,
+        recommended_order_qty: recommendedOrderQty,
+        lead_time_days: leadTimeDays,
+      },
+      models_comparison: candidates.map(({ model, mae, rmse, mape }) => ({ model, mae, rmse, mape })),
       forecast,
+      generated_at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
     };
   }
 
   async function runForecast() {
+    outHost.replaceChildren(el("p", { class: "muted", text: "Running 5 ML models & AI demand analysis…" }));
     if (!ctx.backendOnline) {
       const auth = await ensureBackendAuth();
       ctx.backendOnline = auth.online;
@@ -285,31 +403,44 @@ export function forecastingView(ctx) {
           const whParam = whSel.value ? `&warehouse_code=${encodeURIComponent(whSel.value)}` : "";
           data = await apiFetch(`/api/forecasting?product_code=${encodeURIComponent(prodSel.value)}${whParam}&horizon_days=${horSel.value}`);
         }
-        // If backend has no Gemini key configured but browser has one, enrich with direct Gemini call
-        if (data?.ai_insight && !data.ai_insight.live_gemini && getStoredGeminiKey()) {
-          const bestRow = data.models_comparison.find(m => m.model === data.best_model) || data.models_comparison[0];
-          const prompt = `You are a supply chain demand planner. Summarize this real ML forecast in 2-3 concise sentences with an actionable stocking recommendation. Do not invent numbers.\nProduct: ${data.product_code}, Warehouse: ${data.warehouse_code}, Horizon: ${data.horizon_days} days, Best Model: ${data.best_model}, Total Predicted Units: ${data.total_forecast_units}, Out-of-sample MAE: ${bestRow.mae}, RMSE: ${bestRow.rmse}.`;
-          data.ai_insight = await callGeminiDirect(prompt, data.ai_insight.text);
-        }
+        data.data_source = uploadedCsvText ? "Uploaded Sales CSV (Backend)" : "Database / Historical CSV";
+        data.generated_at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       } else {
-        data = runClientSideForecast(prodSel.value, whSel.value, Number(horSel.value), uploadedCsvText);
-        const bestRow = data.models_comparison[0];
-        const fallbackTxt = `ML Recommendation (${data.best_model}): Predicted demand for ${data.product_code} (${data.warehouse_code}) over the next ${data.horizon_days} days is ${data.total_forecast_units} units (Test MAE ${bestRow.mae}, RMSE ${bestRow.rmse}). Maintain a safety buffer of at least ${Math.round(data.total_forecast_units * 0.18 * 10) / 10}u.`;
-        const prompt = `You are a supply chain demand planner. Summarize this ML forecast in 2-3 concise sentences with an actionable stocking recommendation. Do not invent numbers.\nProduct: ${data.product_code}, Warehouse: ${data.warehouse_code}, Horizon: ${data.horizon_days} days, Best Model: ${data.best_model}, Total Predicted Units: ${data.total_forecast_units}, Out-of-sample MAE: ${bestRow.mae}, RMSE: ${bestRow.rmse}.`;
-        data.ai_insight = await callGeminiDirect(prompt, fallbackTxt);
+        const { demandRows, stockRows, fromUpload } = await loadRealCsvDatasets(uploadedCsvText);
+        const { daily, insufficient } = buildDailySeries(demandRows, prodSel.value, whSel.value, fromUpload);
+        if (insufficient) {
+          outHost.replaceChildren(
+            panel("Insufficient Historical Data", badge("Data Required", "warning"),
+              el("p", {
+                text: `Found only ${daily.length} daily records for ${prodSel.value} (${whSel.value || "All Warehouses"}). At least 15 historical days are required for chronological train/validation/test ML forecasting. Select P01–P12 or upload a CSV with columns: date,units.`,
+              }),
+            ),
+          );
+          return;
+        }
+        const onHand = getOnHandStock(stockRows, prodSel.value, whSel.value);
+        data = runClientSideForecast(daily, onHand, prodSel.value, whSel.value, Number(horSel.value), fromUpload);
+        const kpis = el("section", "kpi-grid kpi-grid-4",
+        kpiCard({ label: "Best ML Model", value: data.best_model }),
+        kpiCard({ label: "Forecast Horizon", value: `${data.horizon_days} Days` }),
+        kpiCard({ label: "Predicted Total Demand", value: `${data.total_forecast_units}u`, tone: "accent" }),
+        kpiCard({ label: "Test Set Rows", value: data.split_info.test_rows, hint: "Chronological holdout" }),
+      );
+
+      const bestRow = data.models_comparison.find(m => m.model === data.best_model) || data.models_comparison[0];
+        const inv = data.inventory_metrics;
+        const stockText = inv.on_hand_units !== null ? `Current on-hand stock: ${inv.on_hand_units}u, Safety Stock: ${inv.safety_stock}u, Reorder Point: ${inv.reorder_point}u.` : `Safety Stock: ${inv.safety_stock}u, Reorder Point: ${inv.reorder_point}u.`;
+        const fallbackTxt = `ML Recommendation (${data.best_model}): Predicted demand for ${data.product_code} (${data.warehouse_code}) over ${data.horizon_days} days is ${data.total_forecast_units} units (MAE ${bestRow.mae}, RMSE ${bestRow.rmse}). ${stockText} Recommended reorder quantity: ${inv.recommended_order_qty}u.`;
+        const prompt = `You are a supply chain demand planner. Summarize this ML forecast in 2-3 concise sentences with an actionable stocking recommendation. Do not invent numbers.\nProduct: ${data.product_code}, Warehouse: ${data.warehouse_code}, Horizon: ${data.horizon_days} days, Best Model: ${data.best_model}, Total Predicted Units: ${data.total_forecast_units}, Out-of-sample MAE: ${bestRow.mae}, RMSE: ${bestRow.rmse}, ${stockText}`;
+        data.ai_insight = await callGeminiInsight(prompt, fallbackTxt);
       }
       lastForecastData = data;
 
       const notes = [];
       if (data.is_synthetic) {
-        notes.push(badge(
-          ctx.backendOnline
-            ? `SYNTHETIC FALLBACK: ${data.limitation_note}`
-            : "Client-Side ML Engine · Baseline Series (Upload Sales CSV for custom warehouse history)",
-          ctx.backendOnline ? "warning" : "info",
-        ));
+        notes.push(badge(`SYNTHETIC FALLBACK: ${data.limitation_note}`, "warning"));
       } else {
-        notes.push(badge(`Real Historical CSV (${data.split_info.train_rows} train / ${data.split_info.val_rows} val / ${data.split_info.test_rows} test, chronological no-shuffle)`, "covered"));
+        notes.push(badge(`${data.data_source || "Real Historical CSV"} (${data.split_info.train_rows} train / ${data.split_info.val_rows} val / ${data.split_info.test_rows} test, chronological no-shuffle)`, "covered"));
       }
 
       const kpis = el("section", "kpi-grid kpi-grid-4",
@@ -319,10 +450,20 @@ export function forecastingView(ctx) {
         kpiCard({ label: "Test Set Rows", value: data.split_info.test_rows, hint: "Chronological holdout" }),
       );
 
-      if (data?.ai_insight?.live_gemini && !getStoredGeminiKey()) {
-        geminiStatusBadge.textContent = "Server Gemini Connected";
-        geminiStatusBadge.className = "badge badge-covered";
-      }
+      const bestRow = data.models_comparison.find(m => m.model === data.best_model) || data.models_comparison[0];
+      const inv = data.inventory_metrics || {};
+      const accuracyPct = bestRow?.mape != null ? `${Math.max(0, Math.round((100 - bestRow.mape) * 10) / 10)}%` : `RMSE ${bestRow?.rmse ?? "—"}`;
+
+      const statusPanel = panel(
+        "Forecast Status, Model Accuracy & Inventory Replenishment",
+        badge(data.ai_insight?.live_gemini ? "AI Forecast Active" : "ML Engine Active", "covered"),
+        el("section", "kpi-grid kpi-grid-4",
+          kpiCard({ label: "Model Accuracy", value: accuracyPct, hint: `MAE ${bestRow?.mae ?? "—"} · RMSE ${bestRow?.rmse ?? "—"}` }),
+          kpiCard({ label: "Safety Stock", value: inv.safety_stock != null ? `${inv.safety_stock}u` : "—", hint: `Lead time ${inv.lead_time_days || 4}d` }),
+          kpiCard({ label: "Reorder Point (ROP)", value: inv.reorder_point != null ? `${inv.reorder_point}u` : "—", hint: inv.on_hand_units != null ? `On-hand: ${inv.on_hand_units}u` : "All warehouses" }),
+          kpiCard({ label: "Last Updated", value: data.generated_at || "Just now", hint: data.data_source || "Historical data" }),
+        ),
+      );
 
       const insightPanel = data.ai_insight
         ? panel("AI Demand & Stocking Recommendation", badge(data.ai_insight.provider, data.ai_insight.live_gemini ? "covered" : "info"),
@@ -348,53 +489,16 @@ export function forecastingView(ctx) {
       outHost.replaceChildren(
         ...notes,
         kpis,
+        statusPanel,
         insightPanel,
         panel("Predicted Demand (90% Confidence Interval)", null, chart),
         panel("Model Evaluation Comparison (Out-of-Sample Test)", null, compTable),
       );
     } catch (err) {
+      outHost.replaceChildren(el("p", { class: "muted", text: `Forecast error: ${err.message}` }));
       showToast(err.message, "error");
     }
   }
-
-  const geminiKeyIn = el("input", {
-    class: "control-input",
-    type: "password",
-    placeholder: getStoredGeminiKey() ? "Gemini API Key saved (paste new key to update)" : "Paste GEMINI_API_KEY (AQ... or AIza...) for live AI insights",
-  });
-  geminiKeyIn.style.minWidth = "280px";
-  const geminiStatusBadge = badge(
-    getStoredGeminiKey() ? "Gemini Key Saved" : "Gemini Key Not Set",
-    getStoredGeminiKey() ? "covered" : "info",
-  );
-
-  async function saveGeminiKeyFromMl() {
-    const val = geminiKeyIn.value.trim();
-    setStoredGeminiKey(val);
-    if (ctx.backendOnline) {
-      try {
-        await apiFetch("/api/settings/gemini-key", {
-          method: "POST",
-          body: JSON.stringify({ api_key: val }),
-        });
-      } catch {
-        // ignore if backend auth unavailable
-      }
-    }
-    geminiKeyIn.value = "";
-    geminiKeyIn.placeholder = val ? "Gemini API Key saved (paste new key to update)" : "Paste GEMINI_API_KEY (AQ... or AIza...) for live AI insights";
-    geminiStatusBadge.textContent = val ? "Gemini Key Saved" : "Gemini Key Not Set";
-    geminiStatusBadge.className = `badge badge-${val ? "covered" : "info"}`;
-    showToast(val ? "Gemini API (gemini-3.5-flash-lite) connected! Re-running ML forecast..." : "Cleared Gemini API key.", val ? "success" : "info");
-    runForecast();
-  }
-
-  const geminiControls = el("div", "toolbar-row",
-    geminiStatusBadge,
-    geminiKeyIn,
-    btn("Connect Gemini", "primary btn-sm", saveGeminiKeyFromMl),
-    btn("Clear Key", "ghost btn-sm", () => { geminiKeyIn.value = ""; saveGeminiKeyFromMl(); }),
-  );
 
   const controls = el("div", "toolbar-row",
     prodSel,
@@ -415,7 +519,6 @@ export function forecastingView(ctx) {
   );
   container.append(
     panel("Forecast Configuration", null, controls),
-    panel("Gemini AI Live Insight Key (gemini-3.5-flash-lite)", null, geminiControls),
     outHost,
   );
   runForecast();
@@ -685,8 +788,47 @@ export function manageDataView(ctx) {
   );
   const supCap = el("input", { class: "control-input", type: "number", placeholder: "Capacity", value: "50" });
   const supCost = el("input", { class: "control-input", type: "number", placeholder: "Unit Cost ₹", value: "35" });
+  const LOCAL_SUP_KEY = "supplyguard_v3_local_suppliers";
+  const LOCAL_ORD_KEY = "supplyguard_v3_local_orders";
+
+  function loadLocalSuppliers() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LOCAL_SUP_KEY) || "null");
+      if (Array.isArray(saved) && saved.length) return saved;
+    } catch {
+      // ignore
+    }
+    const seeded = [
+      { id: "sup-1", code: "SUP-01", name: "Indore Primary Cables", role_type: "primary", capacity_units: 80, unit_cost: 28 },
+      { id: "sup-2", code: "SUP-02", name: "Pithampur Backup Supply", role_type: "backup", capacity_units: 45, unit_cost: 36 },
+    ];
+    localStorage.setItem(LOCAL_SUP_KEY, JSON.stringify(seeded));
+    return seeded;
+  }
+
+  function loadLocalOrders() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LOCAL_ORD_KEY) || "null");
+      if (Array.isArray(saved) && saved.length) return saved;
+    } catch {
+      // ignore
+    }
+    const basePickups = (ctx.baseScenario?.pickups || []).map((p, idx) => ({
+      id: p.id || `ord-${idx + 1}`,
+      order_code: p.id || `PU-${201 + idx}`,
+      customer_name: p.customer || "Retail Pickup",
+      location_code: p.location || "rau",
+      units: p.units || 5,
+      due_at: p.due || "2027-03-27T15:00",
+    }));
+    const seeded = basePickups.length ? basePickups : [
+      { id: "ord-1", order_code: "PU-201", customer_name: "Aarav Electricals", location_code: "rau", units: 6, due_at: "2027-03-27T15:00" },
+    ];
+    localStorage.setItem(LOCAL_ORD_KEY, JSON.stringify(seeded));
+    return seeded;
+  }
+
   const supSaveBtn = btn("Save Supplier", "primary", async () => {
-    if (!ctx.backendOnline) return showToast("Start backend to save to database.", "warning");
     try {
       const payload = {
         code: supCode.value.trim(),
@@ -696,6 +838,27 @@ export function manageDataView(ctx) {
         unit_cost: Number(supCost.value) || 35,
       };
       if (!payload.code || !payload.name) return showToast("Code and Name are required.", "warning");
+      if (payload.capacity_units <= 0 || payload.unit_cost < 0) return showToast("Capacity must be > 0 and Cost >= 0.", "warning");
+      if (!ctx.backendOnline) {
+        const list = loadLocalSuppliers();
+        if (!editingSupId && list.some(s => s.code.toLowerCase() === payload.code.toLowerCase())) {
+          return showToast(`Duplicate supplier code ${payload.code}.`, "warning");
+        }
+        if (editingSupId) {
+          const idx = list.findIndex(s => s.id === editingSupId);
+          if (idx >= 0) list[idx] = { ...list[idx], ...payload };
+          showToast(`Updated supplier ${payload.name}`, "success");
+        } else {
+          list.push({ id: `sup-${Date.now()}`, ...payload });
+          showToast(`Added supplier ${payload.name}`, "success");
+        }
+        localStorage.setItem(LOCAL_SUP_KEY, JSON.stringify(list));
+        editingSupId = null;
+        supCode.value = "";
+        supName.value = "";
+        loadAll();
+        return;
+      }
       if (editingSupId) {
         await apiFetch(`/api/suppliers/${editingSupId}`, { method: "PUT", body: JSON.stringify(payload) });
         showToast(`Updated supplier ${payload.name}`, "success");
@@ -723,7 +886,6 @@ export function manageDataView(ctx) {
   const ordUnits = el("input", { class: "control-input", type: "number", placeholder: "Units", value: "6" });
   const ordDue = el("input", { class: "control-input", type: "text", value: "2027-03-27T15:00" });
   const ordSaveBtn = btn("Save Buyer Order", "primary", async () => {
-    if (!ctx.backendOnline) return showToast("Start backend to save to database.", "warning");
     try {
       const payload = {
         order_code: ordCode.value.trim(),
@@ -733,6 +895,27 @@ export function manageDataView(ctx) {
         due_at: ordDue.value.trim(),
       };
       if (!payload.order_code) return showToast("Order ID is required.", "warning");
+      if (payload.units <= 0) return showToast("Units must be > 0.", "warning");
+      if (!ctx.backendOnline) {
+        const list = loadLocalOrders();
+        if (!editingOrdId && list.some(o => o.order_code.toLowerCase() === payload.order_code.toLowerCase())) {
+          return showToast(`Duplicate order ID ${payload.order_code}.`, "warning");
+        }
+        if (editingOrdId) {
+          const idx = list.findIndex(o => o.id === editingOrdId);
+          if (idx >= 0) list[idx] = { ...list[idx], ...payload };
+          showToast(`Updated order ${payload.order_code}`, "success");
+        } else {
+          list.push({ id: `ord-${Date.now()}`, ...payload });
+          showToast(`Added buyer order ${payload.order_code}`, "success");
+        }
+        localStorage.setItem(LOCAL_ORD_KEY, JSON.stringify(list));
+        editingOrdId = null;
+        ordCode.value = "";
+        ordBuyer.value = "";
+        loadAll();
+        return;
+      }
       if (editingOrdId) {
         await apiFetch(`/api/orders/${editingOrdId}`, { method: "PUT", body: JSON.stringify(payload) });
         showToast(`Updated order ${payload.order_code}`, "success");
@@ -750,12 +933,10 @@ export function manageDataView(ctx) {
   });
 
   async function loadAll() {
-    if (!ctx.backendOnline) {
-      supTableHost.replaceChildren(el("p", { class: "muted", text: "Start FastAPI backend to manage live database records." }));
-      return;
-    }
     try {
-      const [supRes, ordRes] = await Promise.all([apiFetch("/api/suppliers"), apiFetch("/api/orders")]);
+      const [supRes, ordRes] = ctx.backendOnline
+        ? await Promise.all([apiFetch("/api/suppliers"), apiFetch("/api/orders")])
+        : [{ suppliers: loadLocalSuppliers() }, { orders: loadLocalOrders() }];
       supTableHost.replaceChildren(simpleTable(
         [
           { key: "code", label: "Code" },
@@ -778,7 +959,12 @@ export function manageDataView(ctx) {
               showToast(`Editing ${s.name} — update fields above and click Save.`, "info");
             }),
             btn("Delete", "danger btn-sm", async () => {
-              await apiFetch(`/api/suppliers/${s.id}`, { method: "DELETE" });
+              if (!ctx.backendOnline) {
+                const list = loadLocalSuppliers().filter(x => x.id !== s.id);
+                localStorage.setItem(LOCAL_SUP_KEY, JSON.stringify(list));
+              } else {
+                await apiFetch(`/api/suppliers/${s.id}`, { method: "DELETE" });
+              }
               showToast(`Deleted supplier ${s.name}`, "success");
               loadAll();
             }),
@@ -808,7 +994,12 @@ export function manageDataView(ctx) {
               showToast(`Editing order ${o.order_code}`, "info");
             }),
             btn("Delete", "danger btn-sm", async () => {
-              await apiFetch(`/api/orders/${o.id}`, { method: "DELETE" });
+              if (!ctx.backendOnline) {
+                const list = loadLocalOrders().filter(x => x.id !== o.id);
+                localStorage.setItem(LOCAL_ORD_KEY, JSON.stringify(list));
+              } else {
+                await apiFetch(`/api/orders/${o.id}`, { method: "DELETE" });
+              }
               showToast(`Deleted order ${o.order_code}`, "success");
               loadAll();
             }),

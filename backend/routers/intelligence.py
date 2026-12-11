@@ -15,7 +15,7 @@ from backend.database import get_db
 from backend.engines.agents import answer_business_question, run_multi_agent_pipeline
 from backend.engines.disruptions import build_external_disruption_feed
 from backend.engines.forecasting import run_demand_forecast
-from backend.engines.gemini_service import generate_gemini_insight, get_active_gemini_key, set_runtime_gemini_key
+from backend.engines.gemini_service import generate_gemini_insight, get_active_gemini_key
 from backend.engines.inventory_intel import compute_inventory_intelligence
 from backend.engines.monte_carlo import run_monte_carlo
 from backend.engines.optimizer import generate_optimized_plans, simulate_pickup_board
@@ -138,20 +138,10 @@ def upload_forecast_csv(body: ForecastCsvRequest, user: User = Depends(get_curre
     return _attach_forecast_insight(res)
 
 
-class GeminiKeyRequest(BaseModel):
-    api_key: str
-
-
 @router.get("/settings/gemini-status")
 def gemini_status(user: User = Depends(get_current_user)):
     key = get_active_gemini_key()
     return {"configured": bool(key), "model": "gemini-3.5-flash-lite"}
-
-
-@router.post("/settings/gemini-key")
-def save_gemini_key(body: GeminiKeyRequest, user: User = Depends(get_current_user)):
-    set_runtime_gemini_key(body.api_key)
-    return {"configured": bool(get_active_gemini_key()), "model": "gemini-3.5-flash-lite"}
 
 
 @router.get("/suppliers/risk")

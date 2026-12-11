@@ -5,6 +5,7 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error
 
 from backend.config import DATA_DIR
@@ -115,13 +116,19 @@ def run_demand_forecast(
     es_preds = np.array(es_preds)
     es_metrics = _metrics(y_test, es_preds)
 
-    # 3. Random Forest Regressor
+    # 3. Linear Regression
+    lr = LinearRegression()
+    lr.fit(X_train, y_train)
+    lr_preds = np.clip(lr.predict(X_test), 0.0, None)
+    lr_metrics = _metrics(y_test, lr_preds)
+
+    # 4. Random Forest Regressor
     rf = RandomForestRegressor(n_estimators=80, max_depth=6, random_state=42)
     rf.fit(X_train, y_train)
     rf_preds = rf.predict(X_test)
     rf_metrics = _metrics(y_test, rf_preds)
 
-    # 4. Gradient Boosting Regressor
+    # 5. Gradient Boosting Regressor
     gb = GradientBoostingRegressor(n_estimators=80, max_depth=3, learning_rate=0.08, random_state=42)
     gb.fit(X_train, y_train)
     gb_preds = gb.predict(X_test)
@@ -130,6 +137,7 @@ def run_demand_forecast(
     models_comparison = [
         {"model": "Moving Average (7d)", **ma_metrics},
         {"model": "Exponential Smoothing", **es_metrics},
+        {"model": "Linear Regression", **lr_metrics},
         {"model": "Random Forest Regressor", **rf_metrics},
         {"model": "Gradient Boosting Regressor", **gb_metrics},
     ]
@@ -137,12 +145,19 @@ def run_demand_forecast(
 
     # Refit best ML model on full available history for forward forecast
     full_X, full_y = feat_df[feature_cols].values, feat_df["units"].values
-    forecaster = GradientBoostingRegressor(n_estimators=80, max_depth=3, learning_rate=0.08, random_state=42) \
-        if "Gradient" in best["model"] else RandomForestRegressor(n_estimators=80, max_depth=6, random_state=42)
+    if "Gradient" in best["model"]:
+        forecaster = GradientBoostingRegressor(n_estimators=80, max_depth=3, learning_rate=0.08, random_state=42)
+        best_test_preds = gb_preds
+    elif "Linear" in best["model"]:
+        forecaster = LinearRegression()
+        best_test_preds = lr_preds
+    else:
+        forecaster = RandomForestRegressor(n_estimators=80, max_depth=6, random_state=42)
+        best_test_preds = rf_preds
     forecaster.fit(full_X, full_y)
 
     # Residual std for 90% prediction interval
-    resid_std = float(np.std(y_test - (gb_preds if "Gradient" in best["model"] else rf_preds)))
+    resid_std = float(np.std(y_test - best_test_preds))
     resid_std = max(1.0, resid_std)
 
     history_tail = list(daily["units"].values[-14:])
@@ -176,6 +191,12 @@ def run_demand_forecast(
         for (_, row), rf_p, gb_p in zip(test_df.iterrows(), rf_preds, gb_preds)
     ]
 
+    total_forecast = round(sum(p["predicted"] for p in forecast_points), 1)
+    avg_daily = total_forecast / max(1, horizon_days)
+    lead_time_days = 4
+    safety_stock = round(1.65 * resid_std * float(np.sqrt(lead_time_days)))
+    reorder_point = round(avg_daily * lead_time_days + safety_stock)
+
     return {
         "product_code": product_code,
         "warehouse_code": warehouse_code or "ALL",
@@ -190,11 +211,16 @@ def run_demand_forecast(
         },
         "best_model": best["model"],
         "models_comparison": models_comparison,
+        "inventory_metrics": {
+            "safety_stock": safety_stock,
+            "reorder_point": reorder_point,
+            "lead_time_days": lead_time_days,
+        },
         "historical": [
             {"date": d.strftime("%Y-%m-%d"), "units": round(float(u), 2)}
             for d, u in zip(daily["date"].iloc[-30:], daily["units"].iloc[-30:])
         ],
         "actual_vs_predicted": actual_vs_pred,
         "forecast": forecast_points,
-        "total_forecast_units": round(sum(p["predicted"] for p in forecast_points), 1),
+        "total_forecast_units": total_forecast,
     }

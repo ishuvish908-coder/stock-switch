@@ -314,6 +314,11 @@ export function forecastingView(ctx) {
         kpiCard({ label: "Test Set Rows", value: data.split_info.test_rows, hint: "Chronological holdout" }),
       );
 
+      if (data?.ai_insight?.live_gemini && !getStoredGeminiKey()) {
+        geminiStatusBadge.textContent = "Server Gemini Connected";
+        geminiStatusBadge.className = "badge badge-covered";
+      }
+
       const insightPanel = data.ai_insight
         ? panel("AI Demand & Stocking Recommendation", badge(data.ai_insight.provider, data.ai_insight.live_gemini ? "covered" : "info"),
           el("p", { text: data.ai_insight.text }),

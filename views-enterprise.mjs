@@ -302,7 +302,12 @@ export function forecastingView(ctx) {
 
       const notes = [];
       if (data.is_synthetic) {
-        notes.push(badge(`SYNTHETIC FALLBACK: ${data.limitation_note}`, "warning"));
+        notes.push(badge(
+          ctx.backendOnline
+            ? `SYNTHETIC FALLBACK: ${data.limitation_note}`
+            : "Client-Side ML Engine · Baseline Series (Upload Sales CSV for custom warehouse history)",
+          ctx.backendOnline ? "warning" : "info",
+        ));
       } else {
         notes.push(badge(`Real Historical CSV (${data.split_info.train_rows} train / ${data.split_info.val_rows} val / ${data.split_info.test_rows} test, chronological no-shuffle)`, "covered"));
       }

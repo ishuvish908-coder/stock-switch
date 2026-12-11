@@ -910,7 +910,7 @@ button:not(:disabled), select:not(:disabled) { cursor: pointer; }
 
 .globe-hud {
   position: fixed;
-  left: 16px;
+  right: 148px;
   bottom: 16px;
   z-index: 45;
   display: flex;
@@ -919,8 +919,14 @@ button:not(:disabled), select:not(:disabled) { cursor: pointer; }
   flex-wrap: wrap;
   padding: 6px 10px;
   border-radius: 12px;
-  background: rgba(5, 23, 25, 0.84);
+  background: rgba(5, 23, 25, 0.88);
   backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+}
+.view-stack {
+  padding-bottom: 72px;
+}
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-md);

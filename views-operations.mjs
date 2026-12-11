@@ -12,7 +12,7 @@ import {
 } from "./storage.mjs";
 import { defaultSimulationParams, runWhatIfSimulation } from "./simulator.mjs";
 import { renderGroupedBarChart } from "./charts.mjs";
-import { apiFetch } from "./api.mjs";
+import { apiFetch, getStoredGeminiKey, setStoredGeminiKey } from "./api.mjs";
 import {
   exportDispatchReportCsv,
   exportInventoryReportCsv,
@@ -1065,20 +1065,27 @@ export function settingsView(ctx) {
         (() => {
           const keyIn = el("input", "input-control");
           keyIn.type = "password";
-          keyIn.placeholder = "Paste GEMINI_API_KEY (AIza...)";
+          keyIn.placeholder = getStoredGeminiKey() ? "Gemini key saved (paste to update)" : "Paste GEMINI_API_KEY (AIza...)";
           keyIn.style.minWidth = "260px";
           const saveKeyBtn = btn("Connect Gemini API", "primary btn-sm", async () => {
-            if (!ctx.backendOnline) return showToast("Start FastAPI backend first.", "warning");
-            try {
-              const r = await apiFetch("/api/settings/gemini-key", {
-                method: "POST",
-                body: JSON.stringify({ api_key: keyIn.value.trim() }),
-              });
-              keyIn.value = "";
-              showToast(r.configured ? "Gemini API (gemini-2.5-flash) connected!" : "Cleared Gemini API key (using fallback).", "success");
-            } catch (err) {
-              showToast(err.message, "error");
+            const val = keyIn.value.trim();
+            setStoredGeminiKey(val);
+            if (ctx.backendOnline) {
+              try {
+                const r = await apiFetch("/api/settings/gemini-key", {
+                  method: "POST",
+                  body: JSON.stringify({ api_key: val }),
+                });
+                keyIn.value = "";
+                showToast(r.configured ? "Gemini API (gemini-2.5-flash) connected!" : "Cleared Gemini API key (using fallback).", "success");
+                return;
+              } catch (err) {
+                showToast(err.message, "error");
+                return;
+              }
             }
+            keyIn.value = "";
+            showToast(val ? "Gemini API (gemini-2.5-flash) saved for direct browser calls!" : "Cleared Gemini API key (using fallback).", "success");
           });
           return el("div", "controls-row", keyIn, saveKeyBtn);
         })(),

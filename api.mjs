@@ -84,3 +84,78 @@ export async function switchDemoAccount(email, password = "SupplyGuard@2027", bu
   setAuthSession(loginRes.access_token, loginRes.user);
   return loginRes.user;
 }
+
+const GEMINI_KEY_STORAGE = "supplyguard_v3_gemini_key";
+
+export function getStoredGeminiKey() {
+  return (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
+}
+
+export function setStoredGeminiKey(apiKey) {
+  const clean = (apiKey || "").trim();
+  if (clean) localStorage.setItem(GEMINI_KEY_STORAGE, clean);
+  else localStorage.removeItem(GEMINI_KEY_STORAGE);
+  return clean;
+}
+
+export async function callGeminiDirect(prompt, fallbackText) {
+  const apiKey = getStoredGeminiKey();
+  if (!apiKey) {
+    return {
+      provider: "Deterministic Fallback (Add Gemini API Key above for Live LLM)",
+      live_gemini: false,
+      text: fallbackText,
+    };
+  }
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.25,
+          maxOutputTokens: 600,
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      }),
+    });
+    if (!res.ok) {
+      let errMsg = `Gemini HTTP ${res.status}`;
+      try {
+        const errJson = await res.json();
+        errMsg = errJson?.error?.message || errMsg;
+      } catch {
+        // ignore
+      }
+      return {
+        provider: `Deterministic Fallback (${errMsg})`,
+        live_gemini: false,
+        text: fallbackText,
+        error: errMsg,
+      };
+    }
+    const data = await res.json();
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const text = parts.map(p => p.text || "").join("").trim();
+    if (text) {
+      return {
+        provider: "Google Gemini API (gemini-2.5-flash · Direct)",
+        live_gemini: true,
+        text,
+      };
+    }
+    return {
+      provider: "Deterministic Fallback (Empty Gemini response)",
+      live_gemini: false,
+      text: fallbackText,
+    };
+  } catch (err) {
+    return {
+      provider: `Deterministic Fallback (${err.message || "Network error"})`,
+      live_gemini: false,
+      text: fallbackText,
+    };
+  }
+}

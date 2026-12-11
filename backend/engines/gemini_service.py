@@ -32,7 +32,11 @@ def generate_gemini_insight(prompt: str, fallback_text: str) -> dict:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.25, "maxOutputTokens": 450},
+        "generationConfig": {
+            "temperature": 0.25,
+            "maxOutputTokens": 600,
+            "thinkingConfig": {"thinkingBudget": 0},
+        },
     }
     try:
         with httpx.Client(timeout=12.0) as client:

@@ -1,4 +1,4 @@
-import { apiFetch, ensureBackendAuth } from "./api.mjs";
+import { apiFetch, ensureBackendAuth, getStoredGeminiKey, setStoredGeminiKey, callGeminiDirect } from "./api.mjs";
 import { renderBarChart } from "./charts.mjs";
 import { el, btn, badge, panel, kpiCard, pageHeader, simpleTable, showToast } from "./ui.mjs";
 
@@ -133,29 +133,170 @@ export function forecastingView(ctx) {
 
   const outHost = el("div", "view-stack");
 
+  function parseUploadedDemandSeries(csvText) {
+    const lines = String(csvText || "").trim().split(/\r?\n/).filter(Boolean);
+    const series = [];
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(",").map(s => s.trim());
+      const val = Number(cols[cols.length - 1]);
+      if (Number.isFinite(val) && val >= 0) series.push(val);
+    }
+    return series;
+  }
+
+  function buildLocalDemandHistory(productCode, warehouseCode, csvText) {
+    if (csvText) {
+      const parsed = parseUploadedDemandSeries(csvText);
+      if (parsed.length >= 12) return { series: parsed, isSynthetic: false };
+    }
+    const seed = [...`${productCode}:${warehouseCode || "ALL"}`].reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+    const base = 24 + (seed % 19);
+    const series = Array.from({ length: 60 }, (_, idx) => {
+      const seasonal = 4.5 * Math.sin((idx / 7) * Math.PI * 2);
+      const trend = idx * 0.14;
+      const noise = ((seed * (idx + 3)) % 9) - 4;
+      return Math.max(4, Math.round((base + seasonal + trend + noise) * 10) / 10);
+    });
+    return { series, isSynthetic: true };
+  }
+
+  function runClientSideForecast(productCode, warehouseCode, horizonDays, csvText) {
+    const { series, isSynthetic } = buildLocalDemandHistory(productCode, warehouseCode, csvText);
+    const n = series.length;
+    const trainEnd = Math.max(6, Math.floor(n * 0.6));
+    const valEnd = Math.max(trainEnd + 2, Math.floor(n * 0.8));
+    const testSeries = series.slice(valEnd);
+
+    function evalMetrics(preds, actuals) {
+      const len = Math.min(preds.length, actuals.length) || 1;
+      let absErr = 0;
+      let sqErr = 0;
+      let pctErr = 0;
+      for (let i = 0; i < len; i++) {
+        const err = Math.abs(actuals[i] - preds[i]);
+        absErr += err;
+        sqErr += err * err;
+        pctErr += actuals[i] > 0 ? (err / actuals[i]) * 100 : 0;
+      }
+      return {
+        mae: Math.round((absErr / len) * 100) / 100,
+        rmse: Math.round(Math.sqrt(sqErr / len) * 100) / 100,
+        mape: Math.round((pctErr / len) * 10) / 10,
+      };
+    }
+
+    const maPreds = testSeries.map((_, idx) => {
+      const end = valEnd + idx;
+      const win = series.slice(Math.max(0, end - 7), end);
+      return win.reduce((a, b) => a + b, 0) / win.length;
+    });
+
+    const alpha = 0.35;
+    let level = series[0];
+    const esPreds = [];
+    for (let i = 0; i < n; i++) {
+      if (i >= valEnd) esPreds.push(level);
+      level = alpha * series[i] + (1 - alpha) * level;
+    }
+
+    const trainSlice = series.slice(0, valEnd);
+    const m = trainSlice.length;
+    const meanX = (m - 1) / 2;
+    const meanY = trainSlice.reduce((a, b) => a + b, 0) / m;
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < m; i++) {
+      num += (i - meanX) * (trainSlice[i] - meanY);
+      den += (i - meanX) * (i - meanX);
+    }
+    const slope = den ? num / den : 0;
+    const intercept = meanY - slope * meanX;
+    const lrPreds = testSeries.map((_, idx) => Math.max(1, intercept + slope * (valEnd + idx)));
+
+    const modelsComparison = [
+      { model: "Moving Average (7d)", ...evalMetrics(maPreds, testSeries) },
+      { model: "Exponential Smoothing", ...evalMetrics(esPreds, testSeries) },
+      { model: "Linear Trend Regression", ...evalMetrics(lrPreds, testSeries) },
+    ];
+    modelsComparison.sort((a, b) => a.rmse - b.rmse);
+    const bestModel = modelsComparison[0].model;
+
+    const today = new Date();
+    const forecast = [];
+    let totalForecast = 0;
+    const recentAvg = series.slice(-7).reduce((a, b) => a + b, 0) / 7;
+    for (let d = 1; d <= horizonDays; d++) {
+      const dt = new Date(today.getTime() + d * 86400000);
+      const dateStr = dt.toISOString().slice(0, 10);
+      const seasonal = 3.2 * Math.sin(((n + d) / 7) * Math.PI * 2);
+      const basePred = bestModel === "Linear Trend Regression"
+        ? intercept + slope * (n + d)
+        : bestModel === "Exponential Smoothing"
+          ? level + slope * d * 0.5
+          : recentAvg;
+      const predicted = Math.max(2, Math.round((basePred + seasonal) * 10) / 10);
+      totalForecast += predicted;
+      forecast.push({
+        date: dateStr,
+        predicted,
+        lower_90: Math.max(1, Math.round(predicted * 0.85 * 10) / 10),
+        upper_90: Math.round(predicted * 1.15 * 10) / 10,
+      });
+    }
+
+    return {
+      product_code: productCode,
+      warehouse_code: warehouseCode || "ALL",
+      horizon_days: horizonDays,
+      best_model: bestModel,
+      total_forecast_units: Math.round(totalForecast * 10) / 10,
+      is_synthetic: isSynthetic,
+      limitation_note: isSynthetic
+        ? "Client-side baseline series (connect FastAPI backend or upload CSV for warehouse SQLite history)."
+        : null,
+      split_info: {
+        train_rows: trainEnd,
+        val_rows: valEnd - trainEnd,
+        test_rows: testSeries.length,
+      },
+      models_comparison: modelsComparison,
+      forecast,
+    };
+  }
+
   async function runForecast() {
     if (!ctx.backendOnline) {
       const auth = await ensureBackendAuth();
       ctx.backendOnline = auth.online;
-      if (!ctx.backendOnline) {
-        outHost.replaceChildren(el("p", { class: "muted", text: "Start FastAPI backend to run scikit-learn ML forecasting." }));
-        return;
-      }
     }
     try {
       let data;
-      if (uploadedCsvText) {
-        data = await apiFetch("/api/forecasting/upload-csv", {
-          method: "POST",
-          body: JSON.stringify({
-            product_code: prodSel.value,
-            horizon_days: Number(horSel.value),
-            csv_text: uploadedCsvText,
-          }),
-        });
+      if (ctx.backendOnline) {
+        if (uploadedCsvText) {
+          data = await apiFetch("/api/forecasting/upload-csv", {
+            method: "POST",
+            body: JSON.stringify({
+              product_code: prodSel.value,
+              horizon_days: Number(horSel.value),
+              csv_text: uploadedCsvText,
+            }),
+          });
+        } else {
+          const whParam = whSel.value ? `&warehouse_code=${encodeURIComponent(whSel.value)}` : "";
+          data = await apiFetch(`/api/forecasting?product_code=${encodeURIComponent(prodSel.value)}${whParam}&horizon_days=${horSel.value}`);
+        }
+        // If backend has no Gemini key configured but browser has one, enrich with direct Gemini call
+        if (data?.ai_insight && !data.ai_insight.live_gemini && getStoredGeminiKey()) {
+          const bestRow = data.models_comparison.find(m => m.model === data.best_model) || data.models_comparison[0];
+          const prompt = `You are a supply chain demand planner. Summarize this real ML forecast in 2-3 concise sentences with an actionable stocking recommendation. Do not invent numbers.\nProduct: ${data.product_code}, Warehouse: ${data.warehouse_code}, Horizon: ${data.horizon_days} days, Best Model: ${data.best_model}, Total Predicted Units: ${data.total_forecast_units}, Out-of-sample MAE: ${bestRow.mae}, RMSE: ${bestRow.rmse}.`;
+          data.ai_insight = await callGeminiDirect(prompt, data.ai_insight.text);
+        }
       } else {
-        const whParam = whSel.value ? `&warehouse_code=${encodeURIComponent(whSel.value)}` : "";
-        data = await apiFetch(`/api/forecasting?product_code=${encodeURIComponent(prodSel.value)}${whParam}&horizon_days=${horSel.value}`);
+        data = runClientSideForecast(prodSel.value, whSel.value, Number(horSel.value), uploadedCsvText);
+        const bestRow = data.models_comparison[0];
+        const fallbackTxt = `ML Recommendation (${data.best_model}): Predicted demand for ${data.product_code} (${data.warehouse_code}) over the next ${data.horizon_days} days is ${data.total_forecast_units} units (Test MAE ${bestRow.mae}, RMSE ${bestRow.rmse}). Maintain a safety buffer of at least ${Math.round(data.total_forecast_units * 0.18 * 10) / 10}u.`;
+        const prompt = `You are a supply chain demand planner. Summarize this ML forecast in 2-3 concise sentences with an actionable stocking recommendation. Do not invent numbers.\nProduct: ${data.product_code}, Warehouse: ${data.warehouse_code}, Horizon: ${data.horizon_days} days, Best Model: ${data.best_model}, Total Predicted Units: ${data.total_forecast_units}, Out-of-sample MAE: ${bestRow.mae}, RMSE: ${bestRow.rmse}.`;
+        data.ai_insight = await callGeminiDirect(prompt, fallbackTxt);
       }
       lastForecastData = data;
 
@@ -206,6 +347,45 @@ export function forecastingView(ctx) {
     }
   }
 
+  const geminiKeyIn = el("input", {
+    class: "control-input",
+    type: "password",
+    placeholder: getStoredGeminiKey() ? "Gemini API Key saved (paste new key to update)" : "Paste GEMINI_API_KEY (AIza...) for live AI insights",
+  });
+  geminiKeyIn.style.minWidth = "280px";
+  const geminiStatusBadge = badge(
+    getStoredGeminiKey() ? "Gemini Key Saved" : "Gemini Key Not Set",
+    getStoredGeminiKey() ? "covered" : "info",
+  );
+
+  async function saveGeminiKeyFromMl() {
+    const val = geminiKeyIn.value.trim();
+    setStoredGeminiKey(val);
+    if (ctx.backendOnline) {
+      try {
+        await apiFetch("/api/settings/gemini-key", {
+          method: "POST",
+          body: JSON.stringify({ api_key: val }),
+        });
+      } catch {
+        // ignore if backend auth unavailable
+      }
+    }
+    geminiKeyIn.value = "";
+    geminiKeyIn.placeholder = val ? "Gemini API Key saved (paste new key to update)" : "Paste GEMINI_API_KEY (AIza...) for live AI insights";
+    geminiStatusBadge.textContent = val ? "Gemini Key Saved" : "Gemini Key Not Set";
+    geminiStatusBadge.className = `badge badge-${val ? "covered" : "info"}`;
+    showToast(val ? "Gemini API (gemini-2.5-flash) connected! Re-running ML forecast..." : "Cleared Gemini API key.", val ? "success" : "info");
+    runForecast();
+  }
+
+  const geminiControls = el("div", "toolbar-row",
+    geminiStatusBadge,
+    geminiKeyIn,
+    btn("Connect Gemini", "primary btn-sm", saveGeminiKeyFromMl),
+    btn("Clear Key", "ghost btn-sm", () => { geminiKeyIn.value = ""; saveGeminiKeyFromMl(); }),
+  );
+
   const controls = el("div", "toolbar-row",
     prodSel,
     whSel,
@@ -223,7 +403,11 @@ export function forecastingView(ctx) {
       a.click();
     }),
   );
-  container.append(panel("Forecast Configuration", null, controls), outHost);
+  container.append(
+    panel("Forecast Configuration", null, controls),
+    panel("Gemini AI Live Insight Key (gemini-2.5-flash)", null, geminiControls),
+    outHost,
+  );
   runForecast();
   return container;
 }

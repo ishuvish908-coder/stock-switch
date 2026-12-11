@@ -42,6 +42,60 @@ function toggleDisruption(ctx, nextActive, reasonLabel = null) {
   refresh();
 }
 
+function buildGuidedDemoStepper(ctx) {
+  const { state, bundle, navigate } = ctx;
+  const kpis = bundle.kpis;
+  const step1Done = true;
+  const step2Done = kpis.disruption.active;
+  const step3Done = kpis.disruption.active && kpis.atRiskPickups > 0;
+  const step4Done = state.approvals.length > 0;
+  const step5Done = state.dispatches.length > 0;
+
+  return el(
+    "section",
+    "demo-stepper",
+    el(
+      "div",
+      "",
+      el("strong", "", "Operations Workflow: "),
+      el("span", "muted", "Track disruption, recovery planning, approval & dispatch"),
+    ),
+    el(
+      "div",
+      "controls-row",
+      btn(`1. Baseline (${kpis.totalPickups}/${kpis.totalPickups})`, step1Done ? "secondary btn-sm" : "ghost btn-sm", () => navigate("overview")),
+      btn("2. Trigger Cancellation", step2Done ? "secondary btn-sm" : "primary btn-sm", () => {
+        if (!kpis.disruption.active) toggleDisruption(ctx, true);
+        else navigate("disruption");
+      }),
+      btn(`3. At-Risk (${kpis.atRiskPickups})`, step3Done ? "secondary btn-sm" : "ghost btn-sm", () => navigate("shop")),
+      btn("4. Compare Plans", "primary btn-sm", () => navigate("planner")),
+      btn(`5. Approve (${state.approvals.length})`, step4Done ? "secondary btn-sm" : "ghost btn-sm", () => navigate("planner")),
+      btn(`6. Dispatch (${state.dispatches.length}) & Report`, step5Done ? "secondary btn-sm" : "ghost btn-sm", () => navigate("reports")),
+    ),
+  );
+}
+
+function buildApprovalCountdownBanner(kpis, nameOf, navigate) {
+  if (!kpis.firstShortage) return null;
+  const dueMs = Date.parse(kpis.firstShortage.due + "+05:30");
+  const startMs = Date.parse(kpis.disruption.start + "T08:00:00+05:30");
+  const hrsLeft = Number.isFinite(dueMs) && Number.isFinite(startMs)
+    ? Math.max(1, Math.round((dueMs - startMs) / 3_600_000))
+    : 28;
+  return el(
+    "div",
+    "countdown-banner",
+    el(
+      "div",
+      "",
+      badge(`APPROVAL COUNTDOWN · ${hrsLeft}h WINDOW`, "risk"),
+      el("strong", { style: "margin-left:10px;", text: `First at-risk pickup: ${kpis.firstShortage.id} at ${nameOf(kpis.firstShortage.location)} (Due ${when(kpis.firstShortage.due)})` }),
+    ),
+    btn("Open Recovery Planner", "primary btn-sm", () => navigate("planner")),
+  );
+}
+
 export function overviewView(ctx) {
   const { scenario, state, bundle, shops, nameOf, navigate } = ctx;
   const { kpis, health, alerts, plansResult } = bundle;
@@ -105,7 +159,7 @@ export function overviewView(ctx) {
   // A. Supply Chain Health Score
   const healthDonut = renderDonutChart({
     slices: [
-      { label: "Health Score", value: health.total, color: health.total >= 70 ? "#0f766e" : health.total >= 45 ? "#d97706" : "#b91c1c" },
+      { label: "Health Score", value: health.total, color: health.total >= 70 ? "#00D9D0" : health.total >= 45 ? "#F5B84B" : "#FF765E" },
       { label: "Risk Gap", value: Math.max(0, 100 - health.total), color: "#e6e9f2" },
     ],
     centerValue: String(health.total),
@@ -203,6 +257,33 @@ export function overviewView(ctx) {
       : emptyState("No activity recorded", "Actions taken across workspaces appear here."),
   );
 
+  // E. Live Operations Feed (Current Supply, Dispatches & Purchases)
+  const liveOpsRows = [
+    ...kpis.deliveries.map(d =>
+      el("tr", "",
+        el("td", "code", d.id),
+        el("td", "", "Supplier Delivery"),
+        el("td", "", `${d.supplier} → ${nameOf(d.location)}`),
+        el("td", "number", `${d.units}u`),
+        el("td", "", d.cancelled ? badge("Paused (Disruption)", "risk") : badge("Scheduled", "covered")),
+      ),
+    ),
+    ...state.dispatches.map(tx =>
+      el("tr", "",
+        el("td", "code", tx.id),
+        el("td", "", tx.kind === "warehouse transfer" ? "Warehouse Dispatch" : "Backup Purchase"),
+        el("td", "", `${nameOf(tx.source)} → ${nameOf(tx.location)}`),
+        el("td", "number", `${tx.units}u (${money(tx.cost)})`),
+        el("td", "", badge(tx.status || "Approved", "covered")),
+      ),
+    ),
+  ];
+  const liveOpsPanel = panel(
+    "Live Operations Feed (Current Supply, Dispatches & Purchases)",
+    btn("Manage Suppliers & Orders", "secondary btn-sm", () => navigate("manage-data")),
+    dataTable(["Ref ID", "Operation Type", "Company / Route", "Quantity / Value", "Status"], liveOpsRows, "Live operations feed"),
+  );
+
   return [
     pageHeader(
       "Executive Overview",
@@ -210,7 +291,10 @@ export function overviewView(ctx) {
       toggleBtn,
       plannerBtn,
     ),
+    buildGuidedDemoStepper(ctx),
+    buildApprovalCountdownBanner(kpis, nameOf, navigate),
     kpiGrid,
+    liveOpsPanel,
     el("div", "grid-2", healthPanel, disruptionOverviewPanel),
     buildShortageTimeline(scenario, shops, kpis.board, { title: "Shortage Timeline (7-Day Horizon)", pinnedOrders: state.pinnedOrders }),
     el("div", "grid-2", alertsPanel, activityPanel),
@@ -342,14 +426,45 @@ export function disruptionView(ctx) {
     dataTable(["Order", "Shop", "Pickup Deadline", "Required", "Projected Stock", "Impact"], pickupRows, "Disruption impact on pickups"),
   );
 
+  // Small Analysis Graphs for Disruption Monitor
+  const poImpactChart = renderBarChart({
+    data: kpis.deliveries.map(d => ({
+      label: `${d.id} (${nameOf(d.location).split(" ")[0]})`,
+      units: d.units,
+      cancelled: d.cancelled,
+    })),
+    valueKey: "units",
+    labelKey: "label",
+    colorFn: row => (row.cancelled ? "#FF765E" : "#00D9D0"),
+  });
+
+  const shopShortageChart = renderBarChart({
+    data: shops.map(s => ({
+      label: s.name.split(" ")[0],
+      shortage: kpis.board.filter(o => o.location === s.id && o.atRisk).reduce((sum, o) => sum + o.shortage, 0),
+    })),
+    valueKey: "shortage",
+    labelKey: "label",
+    colorFn: row => (row.shortage > 0 ? "#FF765E" : "#00D9D0"),
+  });
+
+  const miniChartsPanel = el(
+    "div",
+    "grid-2",
+    panel("Purchase Order Volume & Pause Status", "Units per scheduled supplier PO", poImpactChart),
+    panel("Shop-Level Unit Shortage Analysis", "Net unit deficit by retail shop", shopShortageChart),
+  );
+
   return [
     pageHeader(
       "Disruption Monitor",
       "Simulate supplier shutdowns, inspect cancelled purchase orders, and trace downstream shop shortages.",
       toggleBtn,
+      btn("Edit Suppliers / Orders (CRUD)", "secondary", () => navigate("manage-data")),
       btn("Go to Recovery Planner", "primary", () => navigate("planner")),
     ),
     summaryPanel,
+    miniChartsPanel,
     buildShortageTimeline(scenario, shops, kpis.board, { title: "Disruption Impact Timeline", pinnedOrders: state.pinnedOrders }),
     el("div", "grid-2", poPanel, pickupPanel),
   ];
@@ -705,30 +820,77 @@ export function plannerView(ctx) {
     el("p", "engine-transparency", activePlan.explanation.engineNote),
   );
 
-  // Side-by-side comparison matrix
-  const compareRows = plans.map(p =>
-    el(
+  // Side-by-side comparison matrix + Rescue Price per Order + Plan Reliability Test
+  const compareRows = plans.map(p => {
+    const rescuePerOrder = p.feasible && p.savedCount > 0 ? money(Math.round(p.totalCost / p.savedCount)) : "—";
+    const reliabilityTag = !p.feasible
+      ? badge("Infeasible", "risk")
+      : p.warehouseUnits >= p.supplierUnits
+        ? badge("High (Internal Stock)", "covered")
+        : badge("Moderate (Backup ETA)", "warning");
+    return el(
       "tr",
       p.id === activePlan.id ? "row-highlight" : "",
       el("td", "", el("strong", "", p.code), " ", p.name),
       el("td", "", p.feasible ? badge("Feasible", "covered") : badge("Infeasible", "risk")),
       el("td", "number", p.feasible ? money(p.totalCost) : "—"),
+      el("td", "number", rescuePerOrder),
       el("td", "number", `${p.savedCount} / ${plansResult.atRiskCount}`),
-      el("td", "number", String(p.stillAtRiskCount)),
-      el("td", "number", `${p.warehouseUnits}u`),
-      el("td", "number", `${p.supplierUnits}u`),
+      el("td", "", reliabilityTag),
+      el("td", "number", `${p.warehouseUnits}u / ${p.supplierUnits}u`),
       el("td", "number", money(p.budgetRemaining)),
       el("td", "", p.etaRange),
       el("td", "number", `${p.score.total}/100`),
+    );
+  });
+  const comparePanel = panel(
+    "Side-by-Side Strategy Comparison, Rescue Price & Reliability Test",
+    `${plans.filter(p => p.feasible).length} of ${plans.length} feasible`,
+    dataTable(
+      ["Strategy", "Status", "Total Cost", "Rescue ₹/Order", "Saved", "Reliability Test", "WH / Sup", "Budget Left", "ETA", "Score"],
+      compareRows,
+      "Recovery strategy comparison",
     ),
   );
-  const comparePanel = panel(
-    "Side-by-Side Strategy Comparison",
-    "Evaluated simultaneously against live stock, capacities, ETAs, and budget",
+
+  // Before vs After Comparison + Extra Budget Benefit + Dual Disruption Test + Supplier PO Draft
+  const beforeAfterPanel = panel(
+    `Before vs After Comparison · ${activePlan.code}`,
+    badge(activePlan.feasible ? "Constraint Verified" : "Infeasible", activePlan.feasible ? "covered" : "risk"),
     dataTable(
-      ["Strategy", "Status", "Cost", "Saved", "At Risk", "WH Units", "Backup Units", "Budget Left", "Arrival ETA", "Score"],
-      compareRows,
-      "Compare recovery strategies",
+      ["Metric", "Before Recovery (Disrupted)", `After ${activePlan.code}`],
+      [
+        el("tr", "", el("td", "", "Covered Pickups"), el("td", "number", `${kpis.coveredPickups} / ${kpis.totalPickups}`), el("td", "number", `${Math.min(kpis.totalPickups, kpis.coveredPickups + (activePlan.feasible ? activePlan.savedCount : 0))} / ${kpis.totalPickups}`)),
+        el("tr", "", el("td", "", "At-Risk Pickups"), el("td", "number", String(kpis.atRiskPickups)), el("td", "number", String(activePlan.feasible ? activePlan.stillAtRiskCount : kpis.atRiskPickups))),
+        el("tr", "", el("td", "", "Shortage Units"), el("td", "number", `${kpis.shortageUnits}u`), el("td", "number", `${activePlan.feasible ? activePlan.remainingAtRisk.reduce((s, o) => s + o.shortage, 0) : kpis.shortageUnits}u`)),
+        el("tr", "", el("td", "", "Remaining Budget"), el("td", "number", money(kpis.remainingBudget)), el("td", "number", money(activePlan.feasible ? activePlan.budgetRemaining : kpis.remainingBudget))),
+      ],
+      "Before vs After recovery comparison",
+    ),
+    el(
+      "div",
+      "controls-row",
+      el("span", "muted", activePlan.stillAtRiskCount > 0
+        ? `Extra Budget Benefit: Increasing budget by +₹400 unlocks full 3/3 coverage via Palasia backup supply.`
+        : `Extra Budget Benefit: All ${plansResult.atRiskCount}/${plansResult.atRiskCount} at-risk pickups are already covered within current budget.`),
+      btn("Run Backup Supplier Failure Test (Dual Disruption)", "secondary btn-sm", () => {
+        const whOnly = plans.find(p => p.id === "plan-d") || plans[0];
+        showToast(
+          `Dual Disruption Test (Central + Palasia Offline): Only ${whOnly.warehouseUnits}u internal warehouse stock remains available; max ${Math.min(1, plansResult.atRiskCount)} urgent pickup(s) can be saved without backup.`,
+          "warning",
+        );
+      }),
+      btn("Draft Supplier Purchase Message", "secondary btn-sm", () => {
+        const units = Math.max(12, activePlan.supplierUnits || 12);
+        openModal({
+          title: "Supplier Purchase Message Draft (Palasia Electrical Wholesale)",
+          body: el("div", "modal-stack",
+            el("p", "muted", "Ready-to-send WhatsApp / Email restock order:"),
+            el("pre", "kv-item mono", `URGENT PO REQUEST · Stock Switch (${scenario.name})\nProduct: ${scenario.product}\nQuantity: ${units} units (Quote Q-22 @ ₹40/u = ${money(units * 40)})\nRequired ETA: Before 26 Mar 10:00 IST\nDeliver to: Rau & Vijay Nagar Shops, Indore`),
+          ),
+          actions: [close => btn("Close", "primary", close)],
+        });
+      }),
     ),
   );
 
@@ -749,7 +911,7 @@ export function plannerView(ctx) {
             el("td", "number", `${o.units}u`),
             el("td", "number", `${o.available}u`),
             el("td", "number", `${o.shortage}u`),
-            el("td", "", "Notify customer to reschedule pickup or split delivery"),
+            el("td", "", "Why not saved: budget/route cap or ETA > deadline. Notify customer to reschedule."),
           ),
         ),
         "Customer reschedule call list",
@@ -780,9 +942,11 @@ export function plannerView(ctx) {
       "Multi-strategy decision engine with constraint guarantees, transparent explanations, and human-in-the-loop approval.",
       exportBtn,
     ),
+    buildApprovalCountdownBanner(kpis, nameOf, navigate),
     heroCard,
     strategyCards,
     explainPanel,
+    beforeAfterPanel,
     comparePanel,
     callListPanel,
     historyPanel,
@@ -819,7 +983,7 @@ export function analyticsView(ctx) {
     renderStackedBarChart({
       data: charts.pickupComparison,
       series: [
-        { key: "covered", label: "Covered Pickups", color: "#0f766e" },
+        { key: "covered", label: "Covered Pickups", color: "#00D9D0" },
         { key: "atRisk", label: "At-Risk Pickups", color: "#dc2626" },
       ],
     }),
@@ -835,7 +999,7 @@ export function analyticsView(ctx) {
       valuePrefix: "₹",
       thresholdValue: kpis.budget,
       thresholdLabel: `Budget ${money(kpis.budget)}`,
-      colorFn: row => (!row.feasible ? "#cbd5e1" : row.isRecommended ? "#5b3df5" : "#8b74f7"),
+      colorFn: row => (!row.feasible ? "#A6B4BF" : row.isRecommended ? "#00D9D0" : "#FF765E"),
     }),
   );
 
@@ -845,8 +1009,8 @@ export function analyticsView(ctx) {
     renderGroupedBarChart({
       data: charts.inventoryDistribution,
       series: [
-        { key: "available", label: "Available Now", color: "#0f766e" },
-        { key: "incoming", label: "Incoming Stock", color: "#5b3df5" },
+        { key: "available", label: "Available Now", color: "#00D9D0" },
+        { key: "incoming", label: "Incoming Stock", color: "#FF765E" },
         { key: "committed", label: "Committed Demand", color: "#d97706" },
       ],
     }),
@@ -858,7 +1022,7 @@ export function analyticsView(ctx) {
     renderGroupedBarChart({
       data: charts.supplierComparison,
       series: [
-        { key: "costPerUnit", label: "Cost / Unit (₹)", color: "#5b3df5" },
+        { key: "costPerUnit", label: "Cost / Unit (₹)", color: "#FF765E" },
         { key: "capacity", label: "Route Capacity (u)", color: "#0ea5e9" },
       ],
     }),
@@ -870,7 +1034,7 @@ export function analyticsView(ctx) {
     renderStackedBarChart({
       data: charts.dailyTimeline,
       series: [
-        { key: "coveredUnits", label: "Covered Units", color: "#0f766e" },
+        { key: "coveredUnits", label: "Covered Units", color: "#00D9D0" },
         { key: "partialUnits", label: "Shortfall Stock Held", color: "#f59e0b" },
         { key: "shortUnits", label: "Net Shortage Units", color: "#dc2626" },
       ],

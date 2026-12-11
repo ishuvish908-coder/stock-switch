@@ -1,0 +1,16 @@
+services:
+  supplyguard:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - APP_ENV=production
+      - DB_DIR=/app/persistent_data
+      - DATABASE_URL=sqlite:////app/persistent_data/supplyguard.db
+      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
+    volumes:
+      - supplyguard_db:/app/persistent_data
+    restart: unless-stopped
+
+volumes:
+  supplyguard_db:

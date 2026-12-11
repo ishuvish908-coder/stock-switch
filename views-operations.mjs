@@ -12,6 +12,7 @@ import {
 } from "./storage.mjs";
 import { defaultSimulationParams, runWhatIfSimulation } from "./simulator.mjs";
 import { renderGroupedBarChart } from "./charts.mjs";
+import { apiFetch } from "./api.mjs";
 import {
   exportDispatchReportCsv,
   exportInventoryReportCsv,
@@ -335,8 +336,8 @@ export function suppliersView(ctx) {
     renderGroupedBarChart({
       data: bundle.charts.supplierComparison,
       series: [
-        { key: "costPerUnit", label: "Cost / Unit (₹)", color: "#5b3df5" },
-        { key: "capacity", label: "Max Units", color: "#0f766e" },
+        { key: "costPerUnit", label: "Cost / Unit (₹)", color: "#FF765E" },
+        { key: "capacity", label: "Max Units", color: "#00D9D0" },
       ],
     }),
   );
@@ -1053,6 +1054,54 @@ export function settingsView(ctx) {
         el("label", "checkbox-row", persistToggle, el("span", "", "Save workspace state automatically in localStorage across browser reloads")),
         field("Budget Warning Threshold (%)", warnInput, "Triggers alert when spend or planned spend crosses this % of budget"),
         el("div", "panel-footer-actions", savePrefBtn),
+      ),
+    ),
+    panel(
+      "Google Gemini API Integration (gemini-2.5-flash)",
+      "Optional: connect your Gemini API key for live LLM insights in Demand Forecast (ML) and Nexora AI.",
+      el(
+        "div",
+        "controls-row",
+        (() => {
+          const keyIn = el("input", "input-control");
+          keyIn.type = "password";
+          keyIn.placeholder = "Paste GEMINI_API_KEY (AIza...)";
+          keyIn.style.minWidth = "260px";
+          const saveKeyBtn = btn("Connect Gemini API", "primary btn-sm", async () => {
+            if (!ctx.backendOnline) return showToast("Start FastAPI backend first.", "warning");
+            try {
+              const r = await apiFetch("/api/settings/gemini-key", {
+                method: "POST",
+                body: JSON.stringify({ api_key: keyIn.value.trim() }),
+              });
+              keyIn.value = "";
+              showToast(r.configured ? "Gemini API (gemini-2.5-flash) connected!" : "Cleared Gemini API key (using fallback).", "success");
+            } catch (err) {
+              showToast(err.message, "error");
+            }
+          });
+          return el("div", "controls-row", keyIn, saveKeyBtn);
+        })(),
+      ),
+    ),
+    panel(
+      "Industry Scenario & RBAC Role Switcher",
+      ctx.backendOnline ? `Signed in as ${ctx.currentUser?.full_name || "Admin"} (${ctx.currentUser?.role || "Administrator"})` : "Backend offline (static local mode)",
+      el(
+        "div",
+        "controls-row",
+        btn("Scenario A: Electrical (Official PS-03)", "primary btn-sm", () => ctx.switchAccount?.("admin@indore-retail.in")),
+        btn("Scenario B: Electronics [SYNTHETIC]", "secondary btn-sm", () => ctx.switchAccount?.("admin@deccan-tech.in")),
+        btn("Scenario C: Grocery [SYNTHETIC]", "secondary btn-sm", () => ctx.switchAccount?.("admin@malwa-fresh.in")),
+      ),
+      el(
+        "div",
+        "controls-row",
+        btn("Role: Operations Manager", "ghost btn-sm", () => ctx.switchAccount?.("ops@indore-retail.in")),
+        btn("Role: Procurement Manager", "ghost btn-sm", () => ctx.switchAccount?.("proc@indore-retail.in")),
+        btn("Role: Warehouse Staff", "ghost btn-sm", () => ctx.switchAccount?.("warehouse@indore-retail.in")),
+        btn("Role: Shop Staff", "ghost btn-sm", () => ctx.switchAccount?.("shop@indore-retail.in")),
+        btn("Role: Read-only Analyst", "ghost btn-sm", () => ctx.switchAccount?.("analyst@indore-retail.in")),
       ),
     ),
     panel(

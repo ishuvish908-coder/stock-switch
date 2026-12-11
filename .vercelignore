@@ -1,0 +1,14 @@
+.git
+.venv
+__pycache__
+backend
+tests
+out
+screenshots
+persistent_data
+supplyguard.db
+requirements.txt
+Dockerfile
+docker-compose.yml
+*.py
+*.md

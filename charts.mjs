@@ -135,7 +135,7 @@ export function renderBarChart({
   data,
   valueKey = "cost",
   labelKey = "label",
-  colorFn = () => "#5b3df5",
+  colorFn = () => "#00D9D0",
   thresholdValue = null,
   thresholdLabel = null,
   valuePrefix = "",

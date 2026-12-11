@@ -1,36 +1,267 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Save the Orders · Supply Chain Disruption &amp; Recovery Command</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23161a33'/%3E%3Cpath d='M8 22V10l8-4 8 4v12l-8 4-8-4z' fill='none' stroke='%238b6eff' stroke-width='2.5'/%3E%3Cpath d='M8 10l8 4 8-4M16 14v12' fill='none' stroke='%23cbbaff' stroke-width='2'/%3E%3C/svg%3E">
+  <title>Stock Switch · SupplyGuard AI Enterprise Intelligence</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23080B12' stroke='%2316D9D2' stroke-width='2'/%3E%3Cpath d='M8 22V10l8-4 8 4v12l-8 4-8-4z' fill='none' stroke='%23FF6B78' stroke-width='2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="desk.css">
   <script type="module" src="desk.mjs"></script>
 </head>
 <body>
+  <div class="live-bg-layer" aria-hidden="true">
+    <div class="live-bg-mesh"></div>
+    <div class="live-bg-beams"></div>
+    <div class="live-bg-grid"></div>
+    <div class="live-orb live-orb-1"></div>
+    <div class="live-orb live-orb-2"></div>
+    <div class="live-orb live-orb-3"></div>
+    <canvas id="live-particles-canvas" class="live-particles"></canvas>
+    <canvas id="globe-webgl-canvas" class="globe-webgl"></canvas>
+    <div class="live-bg-noise"></div>
+  </div>
+
+  <!-- 3D Globe Command HUD & Node Inspector -->
+  <div id="globe-hud" class="globe-hud">
+    <span class="badge badge-info" id="globe-mode-badge">3D Globe · Live + Demo Corridors</span>
+    <button type="button" class="btn btn-ghost btn-sm" id="globe-interact-btn" title="Enable mouse drag & click on 3D globe">Orbit / Click Nodes</button>
+    <button type="button" class="btn btn-ghost btn-sm" id="globe-zoom-in">+</button>
+    <button type="button" class="btn btn-ghost btn-sm" id="globe-zoom-out">−</button>
+    <button type="button" class="btn btn-ghost btn-sm" id="globe-rotate-btn">Pause Spin</button>
+  </div>
+  <div id="globe-node-panel" class="globe-node-panel" hidden>
+    <div class="panel-head" style="margin-bottom:8px;">
+      <strong id="globe-node-title">Node</strong>
+      <button type="button" class="btn btn-ghost btn-sm" id="globe-node-close">✕</button>
+    </div>
+    <div id="globe-node-meta" class="muted" style="font-size:12px;margin-bottom:6px;"></div>
+    <div id="globe-node-detail" style="font-size:13px;"></div>
+  </div>
   <a class="skip-link" href="#workspace">Skip to workspace</a>
 
-  <div class="app-shell">
+  <!-- Opening Hook Landing Page + Demo Mode Login -->
+  <section id="landing-view" class="nexus-landing">
+    <header class="nexus-nav">
+      <div class="nexus-brand">
+        <div class="nexus-brand-mark">SS</div>
+        <div>
+          <strong style="display:block;font-size:14px;">Stock Switch</strong>
+          <span class="muted" style="font-size:11px;">SupplyGuard AI · Enterprise Intelligence</span>
+        </div>
+      </div>
+      <nav class="nexus-nav-links">
+        <a href="#overview-section">Overview</a>
+        <a href="#capabilities-section">Capabilities</a>
+        <a href="#technology-section">Technology</a>
+        <a href="#demo-login-section">Sign In</a>
+        <button type="button" class="btn btn-primary btn-sm" id="landing-explore-top">Open Workspace</button>
+      </nav>
+    </header>
+
+    <div class="nexus-hero" id="overview-section">
+      <div>
+        <span class="nexus-eyebrow">Indore Retail Supply Chain · Live Control Tower</span>
+        <h1>Anticipate disruption. <span class="gradient-text">Protect business continuity.</span></h1>
+        <p class="lead">
+          Predict supply risks, evaluate operational scenarios and generate optimized recovery decisions — all from one intelligent platform.
+        </p>
+        <div class="nexus-hero-actions">
+          <button type="button" class="btn btn-primary" id="landing-explore-btn">Sign In / Enter Platform</button>
+          <a href="#capabilities-section" class="btn btn-secondary" style="text-decoration:none;">View Capabilities</a>
+        </div>
+      </div>
+      <div class="nexus-hero-visual">
+        <img src="./assets/hero-logistics.jpg" alt="Modern automated distribution warehouse and supply chain operations center">
+        <div class="nexus-hero-caption">
+          <span>Supply Chain Control Tower · Real-Time Operations</span>
+          <span class="mono" style="color:var(--teal);">OR-Tools + ML Active</span>
+        </div>
+      </div>
+    </div>
+
+    <section class="nexus-section" id="capabilities-section">
+      <div class="nexus-section-header">
+        <h2>Core Operational Capabilities</h2>
+        <p class="muted">Built for supply chain directors, procurement teams, and multi-location retail operators.</p>
+      </div>
+      <div class="nexus-cap-grid">
+        <div class="nexus-cap-card">
+          <span class="nexus-cap-tag">Control Tower</span>
+          <h3>Executive Disruption Monitor</h3>
+          <p>Pinpoint at-risk customer pickups, unit deficits, revenue exposure, and earliest impacted deadlines across shops and warehouses.</p>
+        </div>
+        <div class="nexus-cap-card">
+          <span class="nexus-cap-tag">Optimization</span>
+          <h3>OR-Tools MILP Recovery Engine</h3>
+          <p>Generate and compare 7 constraint-verified recovery strategies enforcing budget, route capacity, warehouse stock, and delivery ETAs.</p>
+        </div>
+        <div class="nexus-cap-card">
+          <span class="nexus-cap-tag">Machine Learning</span>
+          <h3>Demand &amp; Supplier Risk Prediction</h3>
+          <p>Chronological time-series forecasting (Random Forest, Gradient Boosting) and calibrated Logistic Regression supplier delay risk scoring.</p>
+        </div>
+        <div class="nexus-cap-card">
+          <span class="nexus-cap-tag">Network Map</span>
+          <h3>Supply Chain Digital Twin</h3>
+          <p>Interactive topology mapping suppliers, warehouses, retail shops, routes, and shortage propagation from any disrupted node.</p>
+        </div>
+        <div class="nexus-cap-card">
+          <span class="nexus-cap-tag">Simulation</span>
+          <h3>Monte Carlo &amp; What-If Sandbox</h3>
+          <p>Run 500–2,000 reproducible probabilistic scenarios with 90%/95% cost and service-level intervals isolated from live inventory.</p>
+        </div>
+        <div class="nexus-cap-card">
+          <span class="nexus-cap-tag">Governance</span>
+          <h3>8-Agent AI &amp; Human Approval</h3>
+          <p>Structured multi-agent decision briefs and grounded business Q&amp;A with mandatory manager approval before stock dispatch.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="nexus-section" id="technology-section">
+      <div class="nexus-section-header">
+        <h2>Technology &amp; Intelligence Architecture</h2>
+        <p class="muted">Deterministic mathematical rigor paired with transparent machine learning and full auditability.</p>
+      </div>
+      <div class="nexus-cap-grid">
+        <div class="nexus-cap-card">
+          <span class="nexus-cap-tag">Backend &amp; Data</span>
+          <h3>FastAPI + 26-Table Relational Ledger</h3>
+          <p>Transactional inventory movements, negative-stock prevention, procurement PO lifecycle, and immutable approval audit logs.</p>
+        </div>
+        <div class="nexus-cap-card">
+          <span class="nexus-cap-tag">Evaluation Integrity</span>
+          <h3>Leak-Free Chronological Validation</h3>
+          <p>Out-of-sample MAE, RMSE, and MAPE metrics with explicit labeling whenever synthetic demonstration datasets are active.</p>
+        </div>
+        <div class="nexus-cap-card">
+          <span class="nexus-cap-tag">Enterprise Security</span>
+          <h3>6-Role RBAC &amp; Org Isolation</h3>
+          <p>Backend-enforced role permissions and organization scoping across Electrical, Electronics, and Grocery scenarios.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="nexus-section" id="demo-login-section">
+      <div class="nexus-section-header">
+        <h2>Sign In to Stock Switch Control Tower</h2>
+        <p class="muted">Enter your Business ID, Work Email, and Password — or select your operational role workspace below.</p>
+      </div>
+      <div class="nexus-login-box">
+        <form id="demo-login-form" class="nexus-login-form">
+          <label class="field-label">
+            Business ID (Organization Code)
+            <input type="text" id="login-business-id" class="input-control" value="IND-PS03" placeholder="e.g. IND-PS03">
+          </label>
+          <label class="field-label">
+            Work Email
+            <input type="email" id="login-email" class="input-control" value="admin@indore-retail.in" required>
+          </label>
+          <label class="field-label">
+            Password
+            <input type="password" id="login-password" class="input-control" value="SupplyGuard@2027" required>
+          </label>
+          <div class="controls-row" style="margin-top:6px;">
+            <button type="submit" class="btn btn-primary" id="login-submit-btn">Sign In &amp; Open Control Tower</button>
+            <span id="login-status-msg" class="muted" style="font-size:12px;"></span>
+          </div>
+        </form>
+
+        <div>
+          <strong style="display:block;font-size:13px;margin-bottom:10px;">Quick Role &amp; Workspace Access</strong>
+          <div class="nexus-demo-roles">
+            <button type="button" class="nexus-demo-btn" data-demo-email="admin@indore-retail.in" data-demo-bid="IND-PS03">
+              <strong>Indore Electrical Network</strong>
+              <span>Administrator · Full Control Tower</span>
+            </button>
+            <button type="button" class="nexus-demo-btn" data-demo-email="ops@indore-retail.in" data-demo-bid="IND-PS03">
+              <strong>Operations Manager</strong>
+              <span>Approvals, Dispatches &amp; Simulations</span>
+            </button>
+            <button type="button" class="nexus-demo-btn" data-demo-email="proc@indore-retail.in" data-demo-bid="IND-PS03">
+              <strong>Procurement Manager</strong>
+              <span>Suppliers, POs &amp; Catalog</span>
+            </button>
+            <button type="button" class="nexus-demo-btn" data-demo-email="warehouse@indore-retail.in" data-demo-bid="IND-PS03">
+              <strong>Warehouse Staff</strong>
+              <span>Dispatch Slips &amp; Stock Ledger</span>
+            </button>
+            <button type="button" class="nexus-demo-btn" data-demo-email="shop@indore-retail.in" data-demo-bid="IND-PS03">
+              <strong>Shop Staff (Rau &amp; Vijay Nagar)</strong>
+              <span>Pickup Queues &amp; Stock Requests</span>
+            </button>
+            <button type="button" class="nexus-demo-btn" data-demo-email="analyst@indore-retail.in" data-demo-bid="IND-PS03">
+              <strong>Operations Analyst</strong>
+              <span>Analytics, ML Forecasts &amp; Reports</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="nexus-section" id="queries-section">
+      <div class="nexus-section-header">
+        <h2>Official Support &amp; Business Queries</h2>
+        <p class="muted">Reach our operations desk for enterprise onboarding, custom ERP integration, or hackathon judging support.</p>
+      </div>
+      <div class="queries-grid">
+        <div class="view-stack" style="gap:10px;">
+          <div class="kv-item">
+            <span class="muted">Official Website Manager Email</span>
+            <strong class="mono">ops-manager@stockswitch.in</strong>
+          </div>
+          <div class="kv-item">
+            <span class="muted">Support &amp; Helpline Number</span>
+            <strong class="mono">+91-731-400-8820 (IST 09:00–20:00)</strong>
+          </div>
+          <div class="kv-item">
+            <span class="muted">Headquarters &amp; Pilot Network</span>
+            <strong>Indore Retail &amp; Distribution Hub, MP</strong>
+          </div>
+        </div>
+        <form id="landing-query-form" class="nexus-login-form">
+          <label class="field-label">Your Name / Organization
+            <input type="text" id="query-name" class="input-control" placeholder="e.g. Rajesh Verma · Malwa Electricals" required>
+          </label>
+          <label class="field-label">Email or Phone
+            <input type="text" id="query-contact" class="input-control" placeholder="e.g. +91-98260-00000" required>
+          </label>
+          <label class="field-label">Query / Request
+            <input type="text" id="query-msg" class="input-control" placeholder="Ask about deployment, ERP sync, or demo..." required>
+          </label>
+          <div class="controls-row">
+            <button type="submit" class="btn btn-primary btn-sm">Submit Query</button>
+            <span id="query-status-msg" class="muted" style="font-size:12px;"></span>
+          </div>
+        </form>
+      </div>
+    </section>
+  </section>
+
+  <!-- Main Enterprise Application Shell -->
+  <div class="app-shell" id="app-shell" hidden>
     <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
       <div class="sidebar-brand">
         <span class="brand-emblem" aria-hidden="true"></span>
         <div class="brand-copy">
-          <strong>Save the Orders</strong>
-          <span>Predict. Recover. Deliver.</span>
+          <strong>Stock Switch</strong>
+          <span>SupplyGuard AI · Nexus Dark</span>
         </div>
       </div>
 
       <div class="sidebar-demo-pill">
         <span class="pulse-dot" aria-hidden="true"></span>
-        <span>PS-03 Prototype · Demo Mode</span>
+        <span id="sidebar-user-pill">Workspace · Active</span>
       </div>
 
       <nav class="sidebar-nav" id="sidebar-nav"></nav>
 
       <div class="sidebar-footer">
         <small>Indore Retail Network · IST</small>
-        <small>Rule-Based Optimization Engine</small>
+        <small>OR-Tools + ML Optimization</small>
       </div>
     </aside>
 
@@ -51,7 +282,9 @@
         <div class="topbar-right">
           <div id="top-status-pill" aria-live="polite"></div>
           <div id="top-budget-pill"></div>
-          <button type="button" class="btn btn-secondary btn-sm" id="top-reset-btn">Reset Demo</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="theme-toggle-btn" title="Toggle Dark / Light Theme">☀️ Light</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="back-to-landing-btn">Sign Out / Home</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="top-reset-btn">Reset Workspace</button>
         </div>
       </header>
 
@@ -60,14 +293,14 @@
           <div class="card loading-state" role="status">
             <div class="spinner" aria-hidden="true"></div>
             <div>
-              <strong>Loading Save the Orders Command Center</strong>
+              <strong>Loading Stock Switch Command Center</strong>
               <p class="muted">Reading inventory, pickup commitments, and recovery quotes…</p>
             </div>
           </div>
         </div>
         <footer class="app-footer">
-          <span>Save the Orders · PS-03 Disruption Planner</span>
-          <span>Local Indore Time (IST) · Simulated Dataset (`data/pickups.json`)</span>
+          <span>Stock Switch · SupplyGuard AI · Operations Control Tower</span>
+          <span>Local Indore Time (IST) · Indore Retail Network</span>
         </footer>
       </main>
     </div>
@@ -75,5 +308,29 @@
 
   <div id="modal-root" class="modal-root" hidden></div>
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <!-- Floating Bottom-Right Nexora AI Mini Chatbot -->
+  <button type="button" id="nexora-launcher" class="nexora-launcher" aria-label="Open Nexora AI">
+    <span class="nexora-icon" aria-hidden="true">✦</span>
+    <span class="nexora-label">Nexora AI</span>
+  </button>
+  <aside id="nexora-widget" class="nexora-widget" hidden aria-label="Nexora AI Mini Chatbot">
+    <div class="nexora-head">
+      <div>
+        <strong>Nexora AI</strong>
+        <span class="muted" style="display:block;font-size:11px;">Suppliers · Dispatches · Any File (Excel, PDF, CSV)</span>
+      </div>
+      <button type="button" id="nexora-close" class="btn btn-ghost btn-sm">✕</button>
+    </div>
+    <div id="nexora-messages" class="nexora-messages"></div>
+    <div class="nexora-quick" id="nexora-quick"></div>
+    <div id="nexora-file-pill" class="badge badge-info" hidden style="margin:0 12px 6px;cursor:pointer;"></div>
+    <div class="nexora-input-row">
+      <input type="file" id="nexora-file-input" hidden>
+      <button type="button" id="nexora-attach-btn" class="btn btn-secondary btn-sm" title="Upload Excel, PDF, CSV, JSON, TXT">📎</button>
+      <input type="text" id="nexora-input" class="input-control" placeholder="Ask Nexora AI or drop a file..." style="flex:1;min-width:0;">
+      <button type="button" id="nexora-send-btn" class="btn btn-primary btn-sm">Send</button>
+    </div>
+  </aside>
 </body>
 </html>

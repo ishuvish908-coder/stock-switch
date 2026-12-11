@@ -55,13 +55,38 @@ export function addDaysIso(dateStr, deltaDays) {
 
 export function el(tag, className = "", ...children) {
   const node = document.createElement(tag);
-  if (className) node.className = className;
+  if (typeof className === "string" && className) {
+    node.className = className;
+  } else if (className && typeof className === "object" && !(className instanceof Node)) {
+    for (const [k, v] of Object.entries(className)) {
+      if (k === "text") node.textContent = v;
+      else if (k === "class") node.className = v;
+      else if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+    }
+  }
   for (const child of children) {
     if (child !== null && child !== undefined && child !== false) {
       node.append(child);
     }
   }
   return node;
+}
+
+export function simpleTable(columns, items, ariaLabel = "Data table") {
+  const rows = items.map(item =>
+    el(
+      "tr",
+      "",
+      ...columns.map(col => {
+        const val = item[col.key];
+        const td = el("td", col.align ? "align-" + col.align : "");
+        if (val instanceof Node) td.append(val);
+        else td.textContent = val !== undefined && val !== null ? String(val) : "—";
+        return td;
+      }),
+    ),
+  );
+  return dataTable(columns, rows, "", ariaLabel);
 }
 
 export function btn(label, variant = "secondary", onClick = null) {

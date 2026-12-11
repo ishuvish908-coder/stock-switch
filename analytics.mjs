@@ -326,9 +326,9 @@ export function computeAnalyticsBundle(scenario, state) {
   const recommended = plansResult.plans.find(p => p.id === plansResult.recommendedId);
   const projectedAddedSpend = (recommended?.feasible && !recommended?.noActionNeeded) ? recommended.totalCost : 0;
   const budgetSlices = [
-    { label: "Spent", value: kpis.spent, color: "#5b3df5" },
-    { label: "Planned", value: Math.min(kpis.remainingBudget, projectedAddedSpend), color: "#9b87ff" },
-    { label: "Remaining", value: Math.max(0, kpis.remainingBudget - projectedAddedSpend), color: "#e2e6f3" },
+    { label: "Spent", value: kpis.spent, color: "#00D9D0" },
+    { label: "Planned", value: Math.min(kpis.remainingBudget, projectedAddedSpend), color: "#FF765E" },
+    { label: "Remaining", value: Math.max(0, kpis.remainingBudget - projectedAddedSpend), color: "#082426" },
   ];
 
   return {
